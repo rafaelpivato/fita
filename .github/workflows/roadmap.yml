@@ -1,0 +1,56 @@
+name: Register roadmap milestones
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ROADMAP.md
+      - .github/workflows/roadmap.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: roadmap-milestones
+  cancel-in-progress: false
+
+jobs:
+  register:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/github-script@v8
+        with:
+          script: |
+            const fs = require('node:fs');
+            const roadmap = fs.readFileSync('ROADMAP.md', 'utf8');
+            const headings = [...roadmap.matchAll(/^## (M\d+ — .+)$/gm)];
+            if (headings.length !== 6 ||
+                headings.some((heading, index) => !heading[1].startsWith('M' + index + ' — '))) {
+              core.setFailed('Expected the six approved milestones M0 through M5.');
+              return;
+            }
+            const existing = await github.paginate(github.rest.issues.listMilestones, {
+              ...context.repo,
+              state: 'all',
+              per_page: 100
+            });
+            for (let i = 0; i < headings.length; i++) {
+              const title = headings[i][1];
+              const start = headings[i].index + headings[i][0].length;
+              const end = i + 1 < headings.length ? headings[i + 1].index : roadmap.length;
+              const description = roadmap.slice(start, end).trim();
+              if (existing.some(m => m.title === title)) {
+                core.info('Already registered: ' + title);
+                continue;
+              }
+              const { data } = await github.rest.issues.createMilestone({
+                ...context.repo,
+                title,
+                description,
+                state: 'open'
+              });
+              core.info('Registered ' + title + ': ' + data.html_url);
+            }
