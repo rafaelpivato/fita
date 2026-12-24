@@ -1,0 +1,19 @@
+[[applications]]
+name = "Fita (private)"
+url = "https://{host}:10000/fita/web/"
+
+[[https_routes]]
+name = "web"
+service = "web"
+port = 8000
+public = false
+body_limit = 268435456
+timeout = 300
+
+[[https_routes]]
+name = "mcp"
+service = "mcp"
+port = 8001
+public = true
+body_limit = 1048576
+timeout = 120

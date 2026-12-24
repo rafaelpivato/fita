@@ -1,1 +1,75 @@
-# fita
+# Fita
+
+Self-hosted, AI-assisted video editing. Django / React / SQLite / Huey / FFmpeg.
+See [ROADMAP.md](ROADMAP.md) for the approved milestones.
+
+## M0 — Connectivity & Foundation
+
+This initial vertical slice contains a private single-owner workspace, a separate
+authenticated MCP server and a Huey worker. The smoke job creates a one-second
+silent synthetic video and PNG (no personal media or audio). M1 adds real imports
+and multi-source compositions. No paid AI API is used.
+
+### Run locally
+
+```sh
+docker compose -f .devstack/compose.yaml up --build -d
+docker compose -f .devstack/compose.yaml exec web python manage.py smoke_worker
+```
+
+The deployment Compose file intentionally exposes **no host ports**. Use the
+DevStack configuration below (or an independently configured trusted local
+HTTPS reverse proxy). Named volume `fita-data` contains SQLite, Huey's queue,
+the Django secret and outputs. Do not use `down -v` on a real installation.
+
+### DevStack 0.7.19+
+
+Import the GitHub repository as project slug **fita** using its desired branch.
+The `.devstack/` manifest declares `web` (private) and `mcp` (public opt-in);
+it also registers the `smoke-worker` task. Activate the project. Enable private
+application HTTPS Serve :10000 and public application HTTPS Funnel :443 in
+DevStack only when needed. The project route URLs will be:
+
+- Private web: `https://<node>.<tailnet>.ts.net:10000/fita/web/`
+- Public MCP: `https://<node>.<tailnet>.ts.net/fita/mcp`
+
+Both routes have no directly published container port. The public interface
+is MCP only; the web and its setup route are private. The first visit via the
+private route lets the owner set a strong master password (12+ characters).
+There is no default password or public setup API. Keep the private Tailscale
+ACL restricted to trusted devices. The password is hashed and never committed.
+
+To connect ChatGPT on the web: create a custom MCP plugin, use the public MCP
+URL without a trailing slash, choose OAuth, and authorize using the private
+workspace's master password. The OAuth browser goes to a dedicated Fita
+authorization form, not DevStack's dashboard. The server supports the known
+ChatGPT CIMD client and authorization-code S256 PKCE, bearer access tokens,
+refresh rotation and scoped metadata. Other OAuth clients are not supported
+in M0. The plugin must be tested with the actual ChatGPT client.
+
+Try: "Check Fita status", "Queue a synthetic smoke job", "List jobs", and
+"Retrieve the first frame from the completed job". The job receipt is not a
+completion receipt. Use the web studio to inspect the rendered preview.
+
+For development updates, keep the desired review branch checked out, enable
+repository auto-update (fast-forward only), and set repository reactions to
+redeploy web, mcp and worker. Managed manifest changes require the DevStack
+source review/apply workflow; switching branches does not automatically
+replace managed snapshots. After merging the PR, switch to main deliberately.
+
+### Rendering settings
+
+The Compose environment defines low-resource `FITA_PREVIEW_WIDTH`,
+`FITA_PREVIEW_HEIGHT`, `FITA_PREVIEW_FPS` and corresponding `FITA_EXPORT_*`
+variables. Synthetic demo preview uses its profile; full composition rendering
+and editing settings are future milestones.
+
+### Limitations
+
+M0 is only a foundation slice: real media uploads, Range handling for large
+playback, editing, transcription, music and rendering final compositions are
+future milestones. A single worker processes small demo jobs and reconciles
+interrupted work; the private web authentication and MCP access are separate
+from the DevStack operator session. Runtime switching makes Fita temporarily
+unavailable without deleting its named volume. For security, never publish
+the private web setup route or include private media in CI.
