@@ -10,6 +10,7 @@ from pathlib import Path
 from django.conf import settings
 from django.db import transaction
 
+from . import editorial
 from .models import Collection, Project, SourceAsset, Composition, EditVersion, Rendition, Job
 
 
@@ -57,7 +58,13 @@ def source_data(row):
 
 def edit_data(row):
     return {"id": str(row.id), "composition_id": str(row.composition_id), "number": row.number,
-            "duration_ms": row.duration_ms, "segments": row.segments}
+            "duration_ms": row.duration_ms, "segments": row.segments, "renditions": [{"id": j["id"], "kind": j["kind"], "state": j["state"], "error": j["error"]} for j in edit_renditions(row.id)]}
+
+
+def edit_renditions(edit_id):
+    edit = _get(EditVersion, edit_id)
+    from .jobs import serialize
+    return [serialize(job) for job in Job.objects.filter(rendition__edit=edit).select_related("rendition").order_by("-created_at")[:20]]
 
 
 def composition_data(row):
@@ -167,7 +174,7 @@ def validate_segments(project_id, segments):
     validated = []
     duration = 0
     for segment in segments:
-        if not isinstance(segment, dict) or set(segment) != {"source_id", "start_ms", "end_ms"}:
+        if not isinstance(segment, dict) or not {"source_id", "start_ms", "end_ms"} <= set(segment) or set(segment) - {"source_id", "start_ms", "end_ms", "fade_in_ms", "fade_out_ms", "zoom_start", "zoom_end", "captions", "analysis_id"}:
             raise MediaError("Each segment requires source_id, start_ms and end_ms")
         source = _get(SourceAsset, segment["source_id"])
         begin, end = segment["start_ms"], segment["end_ms"]
@@ -179,9 +186,11 @@ def validate_segments(project_id, segments):
         if end - begin < math.ceil(1000 / settings.PROCESSING["preview_fps"]):
             raise MediaError("Segment is shorter than one preview frame")
         duration += end - begin
-        validated.append({"source_id": str(source.id), "start_ms": begin, "end_ms": end})
+        validated.append({"source_id": str(source.id), "start_ms": begin, "end_ms": end, **editorial.validate_effects(segment, source)})
+    if sum(len(s.get("captions", [])) for s in validated) > 100:
+        raise MediaError("Composition exceeds 100 captions")
     if duration > settings.MAX_COMPOSITION_MS:
-        raise MediaError("Composition exceeds the M1 duration limit")
+        raise MediaError("Composition exceeds the duration limit")
     return validated, duration
 
 
@@ -211,21 +220,16 @@ def composition_versions(composition_id):
 
 
 @transaction.atomic
-def queue_rendition(edit_id):
+def queue_rendition(edit_id, mode="preview"):
+    if mode not in ("preview", "export"):
+        raise MediaError("Invalid rendition mode")
     edit = _get(EditVersion, edit_id)
     if Job.objects.filter(state__in=[Job.State.QUEUED, Job.State.RUNNING]).count() >= 20:
         raise MediaError("Job queue is full; try again after current jobs finish")
-    profile = {key: settings.PROCESSING[f"preview_{key}"] for key in ("width", "height", "fps")}
-    # Canonical output boundaries are exact frame indices at the captured FPS.
-    cursor = 0
-    timeline = []
-    for segment in edit.segments:
-        frames = ((segment["end_ms"] - segment["start_ms"]) * profile["fps"] + 999) // 1000
-        timeline.append({**segment, "output_start_frame": cursor, "output_end_frame": cursor + frames})
-        cursor += frames
-    profile.update(timeline=timeline, output_frames=cursor)
+    profile = {key: settings.PROCESSING[f"{mode}_{key}"] for key in ("width", "height", "fps")}
+    profile.update(mode=mode, **editorial.plan(edit.segments, profile["fps"]))
     rendition = Rendition.objects.create(edit=edit, profile=profile)
-    job = Job.objects.create(kind="composition_preview", rendition=rendition)
+    job = Job.objects.create(kind=f"composition_{mode}", rendition=rendition)
     from .jobs import process_job, serialize
     transaction.on_commit(lambda: process_job(str(job.id)))
     return serialize(job)
@@ -242,7 +246,9 @@ def render_preview(job):
     has_audio = any(source.has_audio for source in sources)
     target = artifact_dir(job.id)
     target.mkdir(parents=True, exist_ok=True, mode=0o700)
-    temp = target / "preview.tmp.mp4"
+    mode = "export" if job.kind == "composition_export" else "preview"
+    temp = target / f"{mode}.tmp.mp4"
+    subtitle = target / "captions.ass"
     args = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-nostdin", "-filter_complex_threads", "1"]
     filters, labels = [], []
     for i, (segment, source) in enumerate(zip(segments, sources)):
@@ -251,21 +257,41 @@ def render_preview(job):
         count = segment["output_end_frame"] - segment["output_start_frame"]
         output_duration = f"{count/fps:.9f}"
         args.extend([*INPUT_OPTIONS, "-ss", start, "-t", duration, "-threads", "1", "-i", str(source_path(source.id))])
+        zoom_start, zoom_end = segment.get("zoom_start", 1), segment.get("zoom_end", segment.get("zoom_start", 1))
+        effects = ""
+        if zoom_start != 1 or zoom_end != 1:
+            effects += (f",zoompan=z='{zoom_start}+({zoom_end}-{zoom_start})*on/{max(1,count-1)}':"
+                        f"x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2':d=1:s={width}x{height}:fps={fps},setsar=1")
+        fade_in = min(count, editorial.frames(segment.get("fade_in_ms", 0), fps))
+        fade_out = min(count - fade_in, editorial.frames(segment.get("fade_out_ms", 0), fps))
+        if fade_in:
+            effects += f",fade=t=in:s=0:n={max(1,fade_in-1)}"
+        if fade_out:
+            effects += f",fade=t=out:s={max(0,count-fade_out-1)}:n={fade_out}"
+        audio_effects = ""
+        if fade_in:
+            audio_effects += f",afade=t=in:st=0:d={fade_in/fps:.9f}"
+        if fade_out:
+            audio_effects += f",afade=t=out:st={(count-fade_out)/fps:.9f}:d={fade_out/fps:.9f}"
         filters.append(f"[{i}:V:0]trim=duration={duration},setpts=PTS-STARTPTS,"
                        f"scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2,"
                        f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps}:start_time=0,"
                        f"tpad=stop_mode=clone:stop_duration={output_duration},trim=end_frame={count},"
-                       f"setpts=N/({fps}*TB),format=yuv420p[v{i}]")
+                       f"setpts=N/({fps}*TB),format=yuv420p{effects}[v{i}]")
         labels.append(f"[v{i}]")
         if has_audio:
             if source.has_audio:
                 filters.append(f"[{i}:a:0]atrim=duration={duration},"
                                f"aresample=48000:async=1:first_pts=0,aformat=sample_fmts=fltp:channel_layouts=stereo,"
-                               f"apad=whole_dur={output_duration},atrim=duration={output_duration}[a{i}]")
+                               f"apad=whole_dur={output_duration},atrim=duration={output_duration}{audio_effects}[a{i}]")
             else:
                 filters.append(f"anullsrc=r=48000:cl=stereo,atrim=duration={output_duration},asetpts=PTS-STARTPTS[a{i}]")
             labels.append(f"[a{i}]")
-    filters.append("".join(labels) + f"concat=n={len(segments)}:v=1:a={int(has_audio)}[outv]" + ("[outa]" if has_audio else ""))
+    captions = bool(profile.get("caption_timeline"))
+    video_label = "joinedv" if captions else "outv"
+    filters.append("".join(labels) + f"concat=n={len(segments)}:v=1:a={int(has_audio)}[{video_label}]" + ("[outa]" if has_audio else ""))
+    if captions:
+        filters.append("[joinedv]ass=filename=captions.ass[outv]")
     args.extend(["-filter_complex", ";".join(filters), "-map", "[outv]", "-c:v", "libx264",
                  "-threads", "1", "-preset", "veryfast", "-pix_fmt", "yuv420p"])
     if has_audio:
@@ -274,7 +300,9 @@ def render_preview(job):
         args.append("-an")
     args.extend(["-movflags", "+faststart", str(temp)])
     try:
-        subprocess.run(args, check=True, timeout=140, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        if captions:
+            subtitle.write_text(editorial.ass_text(profile), encoding="utf-8")
+        subprocess.run(args, cwd=target, check=True, timeout=140, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         if not temp.is_file() or not temp.stat().st_size:
             raise MediaError("Empty rendition")
         actual = subprocess.run(["ffprobe", "-v", "error", *INPUT_OPTIONS, "-select_streams", "v:0",
@@ -282,6 +310,7 @@ def render_preview(job):
                                 check=True, timeout=15, capture_output=True)
         if int(actual.stdout.strip()) != profile["output_frames"]:
             raise MediaError("Rendition frame count does not match the planned timeline")
-        temp.replace(target / "preview.mp4")
+        temp.replace(target / f"{mode}.mp4")
     finally:
         temp.unlink(missing_ok=True)
+        subtitle.unlink(missing_ok=True)

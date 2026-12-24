@@ -83,7 +83,7 @@ def _not_auth():
 def status(request):
     if not _authenticated(request):
         return _not_auth()
-    return JsonResponse({"milestone":"M2","processing":settings.PROCESSING,"jobs":jobs.list_jobs()})
+    return JsonResponse({"milestone":"M3","processing":settings.PROCESSING,"jobs":jobs.list_jobs()})
 
 @require_POST
 def queue(request):
@@ -95,7 +95,7 @@ def queue(request):
 def artifact(request, identifier, name):
     if not _authenticated(request):
         return _not_auth()
-    if name not in ("preview.mp4","frame.png") or not Job.objects.filter(pk=identifier,state=Job.State.SUCCEEDED).exists():
+    if name not in ("preview.mp4","frame.png","export.mp4") or not Job.objects.filter(pk=identifier,state=Job.State.SUCCEEDED).exists():
         raise Http404
     path=jobs.artifact_dir(identifier)/name
     if not path.is_file():

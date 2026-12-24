@@ -27,21 +27,30 @@ class Command(BaseCommand):
                 with path.open("rb") as original:
                     sources.append(media.import_source(project["id"], File(original, name=path.name)))
         edit = media.create_composition(project["id"], "Two colors", [
-            {"source_id": source["id"], "start_ms": 0, "end_ms": 750} for source in sources
+            {"source_id": source["id"], "start_ms": 0, "end_ms": 750, "fade_in_ms": 125,
+             "zoom_start": 1, "zoom_end": 1.2, "captions": [{"start_ms": 250, "end_ms": 750, "text": "Smoke test"}]} for source in sources
         ])
         receipt = media.queue_rendition(edit["id"])
+        export = media.queue_rendition(edit["id"], "export")
         identifier = receipt["id"]
-        self.stdout.write(f"Queued composition preview {identifier}")
+        self.stdout.write(f"Queued composition preview {identifier} and export {export['id']}")
         deadline = time.monotonic() + 160
         while time.monotonic() < deadline:
             job = Job.objects.get(pk=identifier)
+            final = Job.objects.get(pk=export["id"])
+            if final.state == Job.State.FAILED:
+                raise CommandError(final.error)
             if job.state == Job.State.FAILED:
                 raise CommandError(job.error)
-            if job.state == Job.State.SUCCEEDED:
+            if job.state == Job.State.SUCCEEDED and final.state == Job.State.SUCCEEDED:
                 output = jobs.artifact_dir(job.pk) / "preview.mp4"
                 result = media.probe(output)
                 if result["has_audio"] or abs(result["duration_ms"] - 1500) > 125:
                     raise CommandError("Output does not match the expected silent fixture")
+                exported = media.probe(jobs.artifact_dir(final.pk) / "export.mp4")
+                profile = final.rendition.profile
+                if (exported["width"], exported["height"]) != (profile["width"], profile["height"]):
+                    raise CommandError("Export dimensions do not match profile")
                 for source in sources:
                     if hashlib.sha256(media.source_path(source["id"]).read_bytes()).hexdigest() != source["sha256"]:
                         raise CommandError("Original changed")

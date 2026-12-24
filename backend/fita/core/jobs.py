@@ -55,7 +55,7 @@ def process_job(identifier):
         return
     try:
         job = Job.objects.select_related("rendition__edit", "analysis__source").get(pk=identifier)
-        if job.kind == "composition_preview" and job.rendition_id:
+        if job.kind in ("composition_preview", "composition_export") and job.rendition_id:
             from .media import render_preview
             render_preview(job)
         elif job.kind == "source_analysis" and job.analysis_id:

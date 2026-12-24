@@ -7,7 +7,7 @@ RUN npm run build
 
 FROM python:3.12-slim-bookworm
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 FITA_DATA_DIR=/data FITA_FRONTEND_DIR=/app/frontend/dist
-RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg util-linux \
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core util-linux \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10001 fita && useradd --uid 10001 --gid 10001 --no-create-home fita \
     && mkdir -p /data /app/backend /app/frontend && chown -R fita:fita /data /app

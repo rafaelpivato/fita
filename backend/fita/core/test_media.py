@@ -120,7 +120,8 @@ class MediaTests(TransactionTestCase):
                 return response.json()["result"]
             rpc("initialize",{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}})
             tools=rpc("tools/list")["tools"]
-            self.assertIn("create_composition",[x["name"] for x in tools])
+            for name in ("create_composition", "suggest_editorial_edit", "export_composition", "list_edit_renditions"):
+                self.assertIn(name, [x["name"] for x in tools])
             def call(name, arguments):
                 result=rpc("tools/call",{"name":name,"arguments":arguments})
                 self.assertFalse(result.get("isError",False),result)
@@ -131,6 +132,12 @@ class MediaTests(TransactionTestCase):
             receipt=call("render_composition",{"edit_id":edit["id"]})
             self.assertEqual(receipt["state"],"queued")
             self.assertEqual(receipt["rendition"]["profile"]["output_frames"],12)
+            revised = call("revise_composition", {"composition_id": edit["composition_id"],
+                "segments": [dict(segments[0], fade_in_ms=125, zoom_start=1, zoom_end=1.2,
+                                  captions=[{"start_ms": 250, "end_ms": 750, "text": "Review"}]), segments[1]]})
+            final = call("export_composition", {"edit_id": revised["id"]})
+            self.assertEqual(final["kind"], "composition_export")
+            self.assertEqual(call("list_edit_renditions", {"edit_id": revised["id"]})["result"][0]["id"], final["id"])
         jobs.process_job.call_local(receipt["id"])
         job=Job.objects.get(pk=receipt["id"])
         self.assertEqual(job.state,Job.State.SUCCEEDED,job.error)
@@ -155,3 +162,59 @@ class MediaTests(TransactionTestCase):
         jobs.process_job.call_local(str(job.id))
         job.refresh_from_db()
         self.assertEqual(job.attempts,1)
+
+    def test_editorial_proposal_and_real_effects_export(self):
+        from . import editorial
+        from .models import AssetAnalysis
+        first, second = self.sources()
+        for row in (first, second):
+            analysis = AssetAnalysis.objects.get(source_id=row["id"])
+            analysis.result = {"silences": [{"start_ms": 0, "end_ms": 250}] if row == first else [],
+                "transcript": {"segments": [{"start_ms": 300, "end_ms": 875, "text": "Test caption"}]}}
+            analysis.save(update_fields=["result"])
+            Job.objects.filter(analysis=analysis).update(state=Job.State.SUCCEEDED)
+        proposal = editorial.suggest(self.project["id"], [first["id"], second["id"]], min_silence_ms=200, keep_silence_ms=0)
+        self.assertEqual(proposal["duration_ms"], 1750)
+        self.assertEqual(proposal["segments"][0]["start_ms"], 250)
+        self.assertFalse(EditVersion.objects.exists())
+        segments = proposal["segments"]
+        segments[0].update(zoom_start=1, zoom_end=1.4, fade_in_ms=250)
+        segments[1].update(fade_out_ms=250)
+        for invalid in (dict(segments[0], zoom_start=float("nan")), dict(segments[0], fade_in_ms=800),
+                        dict(segments[0], captions=[{"start_ms": 300, "end_ms": 600, "text": "{\\unsafe}"}]),
+                        dict(segments[0], analysis_id=segments[1]["analysis_id"])):
+            with self.assertRaises(media.MediaError):
+                media.create_composition(self.project["id"], "Invalid", [invalid])
+        edit = media.create_composition(self.project["id"], "Editorial", segments)
+        revised = media.revise_composition(edit["composition_id"], [dict(segments[0], zoom_end=1.8), segments[1]])
+        self.assertEqual(revised["number"], 2)
+        self.assertEqual(EditVersion.objects.get(pk=edit["id"]).segments[0]["zoom_end"], 1.4)
+        for mode in ("preview", "export"):
+            receipt = media.queue_rendition(revised["id"], mode)
+            profile = receipt["rendition"]["profile"]
+            self.assertEqual(profile["mode"], mode)
+            self.assertEqual(profile["caption_timeline"][1]["output_start_frame"],
+                             profile["timeline"][1]["output_start_frame"] + editorial.frames(300, profile["fps"]))
+            jobs.process_job.call_local(receipt["id"])
+            job = Job.objects.get(pk=receipt["id"])
+            self.assertEqual(job.state, Job.State.SUCCEEDED, job.error)
+            output = jobs.artifact_dir(job.id) / (mode + ".mp4")
+            meta = media.probe(output)
+            self.assertEqual((meta["width"], meta["height"]), (profile["width"], profile["height"]))
+            self.assertFalse(meta["has_audio"])
+            def rgb(sec):
+                return subprocess.run(["ffmpeg", "-v", "error", "-ss", str(sec), "-i", str(output),
+                    "-frames:v", "1", "-pix_fmt", "rgb24", "-threads", "1", "-f", "rawvideo", "-"],
+                    check=True, capture_output=True, timeout=10).stdout
+            black = rgb(0)
+            captioned = rgb(.375)
+            self.assertLess(max(black), 20)
+            self.assertGreater(sum(1 for i in range(0,len(captioned),3) if min(captioned[i:i+3]) > 180), 0)
+            self.assertEqual(Client().get(f"/api/jobs/{job.id}/{mode}.mp4").status_code, 401)
+            response = self.client.get(f"/api/jobs/{job.id}/{mode}.mp4?download=1", HTTP_RANGE="bytes=0-31")
+            self.assertEqual(response.status_code, 206)
+            self.assertTrue(response["Content-Disposition"].startswith("attachment;"))
+        self.assertEqual(len(media.edit_renditions(revised["id"])), 2)
+        path = f'/api/edits/{revised["id"]}/export'
+        self.assertEqual(Client().post(path, {}).status_code, 401)
+        self.assertEqual(self.post(path, {}).status_code, 202)
