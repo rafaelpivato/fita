@@ -84,7 +84,9 @@ class FoundationTests(TransactionTestCase):
         self.assertEqual(j.attempts,1)
 
     def test_scoped_oauth_and_mcp(self):
-        from fita.mcp_app import app
+        from importlib import reload
+        from fita import mcp_app
+        app = reload(mcp_app).app  # SDK session managers are single-use per process lifespan
         user=get_user_model().objects.create_user(username=USERNAME,password=PASSWORD)
         with TestClient(app,base_url="https://test.example.ts.net",headers=HEADERS) as c:
             unauth=c.post("/",json={"jsonrpc":"2.0","id":1,"method":"initialize"})

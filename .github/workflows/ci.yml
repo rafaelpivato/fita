@@ -1,8 +1,8 @@
-name: M0 CI
+name: Fita CI
 on:
   pull_request:
   push:
-    branches: [main, m0-foundation]
+    branches: [main, m1-first-composition]
 permissions:
   contents: read
 jobs:
@@ -40,8 +40,9 @@ jobs:
       - run: docker compose -f .devstack/compose.yaml config -q
       - run: docker compose -f .devstack/compose.yaml up --build -d --wait --wait-timeout 180
       - run: docker compose -f .devstack/compose.yaml exec -T web python manage.py smoke_worker
+      - run: docker compose -f .devstack/compose.yaml exec -T web python manage.py smoke_composition
       - run: |
           docker compose -f .devstack/compose.yaml restart
-          docker compose -f .devstack/compose.yaml exec -T web python manage.py shell -c 'from fita.core.models import Job; assert Job.objects.filter(state="succeeded").exists()'
+          docker compose -f .devstack/compose.yaml exec -T web python manage.py shell -c 'from fita.core.models import Job; assert Job.objects.filter(state="succeeded",kind="synthetic_smoke").exists(); assert Job.objects.filter(state="succeeded",kind="composition_preview").exists()'
       - if: always()
         run: docker compose -f .devstack/compose.yaml logs --tail 80 && docker compose -f .devstack/compose.yaml down -v

@@ -1,0 +1,81 @@
+import React,{useEffect,useState} from "react";
+
+type Collection={id:string;name:string};
+type Project={id:string;collection_id:string;name:string};
+type Source={id:string;name:string;duration_ms:number;width:number;height:number;size_bytes:number;sha256:string;has_audio:boolean};
+type Edit={id:string;number:number;duration_ms:number;segments:{source_id:string;start_ms:number;end_ms:number}[]};
+type Composition={id:string;name:string;latest_version:Edit|null};
+type Detail={project:Project;sources:Source[];compositions:Composition[]};
+
+const url=(path:string)=>new URL(path,document.baseURI).href;
+async function request<T>(path:string,csrf:string,body?:object|FormData):Promise<T>{
+ const form=body instanceof FormData;
+ const res=await fetch(url(path),body===undefined?{credentials:"same-origin"}:{
+   method:"POST",credentials:"same-origin",
+   headers:form?{"X-CSRFToken":csrf}:{"Content-Type":"application/json","X-CSRFToken":csrf},
+   body:form?body:JSON.stringify(body)
+ });
+ const data=await res.json().catch(()=>({error:"Unexpected server response"}));
+ if(!res.ok)throw new Error(data.error||"Request failed");
+ return data as T;
+}
+const duration=(ms:number)=>(ms/1000).toFixed(3)+" s";
+export function Workspace({csrf}:{csrf:string}){
+ const [collections,setCollections]=useState<Collection[]>([]);
+ const [projects,setProjects]=useState<Project[]>([]);
+ const [collectionId,setCollectionId]=useState("");
+ const [projectId,setProjectId]=useState("");
+ const [detail,setDetail]=useState<Detail|null>(null);
+ const [collectionName,setCollectionName]=useState("");
+ const [projectName,setProjectName]=useState("");
+ const [file,setFile]=useState<File|null>(null);
+ const [busy,setBusy]=useState(false);
+ const [error,setError]=useState("");
+ const [notice,setNotice]=useState("");
+ async function reload(){
+   const [c,p]=await Promise.all([request<{collections:Collection[]}>("api/collections",csrf),request<{projects:Project[]}>("api/projects",csrf)]);
+   setCollections(c.collections);setProjects(p.projects);
+   setCollectionId(old=>old||c.collections[0]?.id||"");
+   setProjectId(old=>old||p.projects[0]?.id||"");
+ }
+ useEffect(()=>{void reload().catch(e=>setError(e.message))},[csrf]);
+ useEffect(()=>{
+   if(!projectId){setDetail(null);return;}
+   let active=true;setDetail(null);
+   const poll=()=>request<Detail>("api/projects/"+projectId,csrf).then(x=>{if(active)setDetail(x)}).catch(e=>{if(active)setError(e.message)});
+   void poll();const timer=window.setInterval(poll,4000);
+   return()=>{active=false;window.clearInterval(timer)};
+ },[projectId,csrf]);
+ async function action(fn:()=>Promise<void>){setBusy(true);setError("");setNotice("");try{await fn()}catch(e){setError((e as Error).message)}finally{setBusy(false)}}
+ async function addCollection(e:React.FormEvent){e.preventDefault();await action(async()=>{
+   const c=await request<Collection>("api/collections",csrf,{name:collectionName});setCollectionName("");await reload();setCollectionId(c.id);
+ })}
+ async function addProject(e:React.FormEvent){e.preventDefault();await action(async()=>{
+   const p=await request<Project>("api/projects",csrf,{collection_id:collectionId,name:projectName});setProjectName("");await reload();setProjectId(p.id);
+ })}
+ async function upload(e:React.FormEvent<HTMLFormElement>){e.preventDefault();if(!file||!projectId)return;const formElement=e.currentTarget;await action(async()=>{
+   const data=new FormData();data.append("file",file);
+   const item=await request<Source>("api/projects/"+projectId+"/sources",csrf,data);
+   setFile(null);formElement.reset();setDetail(await request<Detail>("api/projects/"+projectId,csrf));
+   setNotice("Imported "+item.name+"; original preserved.");
+ })}
+ return <section className="workspace panel">
+   <h2>Media workspace</h2>
+   {error&&<p role="alert" className="error">{error}</p>}
+   {notice&&<p role="status">{notice}</p>}
+   <div className="workspace-controls">
+    <form onSubmit={addCollection}><label htmlFor="collectionName">New collection</label><input id="collectionName" value={collectionName} onChange={e=>setCollectionName(e.target.value)} maxLength={120} required/><button disabled={busy}>Create collection</button></form>
+    <form onSubmit={addProject}><label htmlFor="collectionSelect">Collection</label><select id="collectionSelect" value={collectionId} onChange={e=>setCollectionId(e.target.value)} required><option value="">Select collection</option>{collections.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select><label htmlFor="projectName">New project</label><input id="projectName" value={projectName} onChange={e=>setProjectName(e.target.value)} maxLength={120} required/><button disabled={busy||!collectionId}>Create project</button></form>
+   </div>
+   <div className="project-selector"><label htmlFor="projectSelect">Active project</label><select id="projectSelect" value={projectId} disabled={busy} onChange={e=>{setProjectId(e.target.value);setFile(null)}}><option value="">Select project</option>{projects.map(p=><option key={p.id} value={p.id}>{p.name} · {collections.find(c=>c.id===p.collection_id)?.name||"Collection"}</option>)}</select><button className="quiet" disabled={busy} onClick={()=>void action(reload)}>Refresh</button></div>
+   {detail&&<>
+     <div className="id-line"><small>Project ID</small><code>{detail.project.id}</code></div>
+     <form onSubmit={upload} className="upload"><label htmlFor="videoUpload">Upload an original video (one at a time)</label><input id="videoUpload" type="file" accept="video/*,.mp4,.mov,.mkv,.webm" onChange={e=>setFile(e.target.files?.[0]||null)} disabled={busy} required/><button disabled={busy||!file}>{busy?"Working…":"Import video"}</button></form>
+     <h3>Source videos</h3>
+     {detail.sources.length===0?<p>No videos yet.</p>:detail.sources.map(s=><article key={s.id}><strong>{s.name}</strong><p className="source-meta">{duration(s.duration_ms)} · {s.width} × {s.height} · {(s.size_bytes/1048576).toFixed(2)} MiB · {s.has_audio?"Audio":"Silent"}</p><div className="id-line"><small>Source ID</small><code>{s.id}</code></div><a href={url("api/sources/"+s.id+"/original?download=1")}>Download original</a></article>)}
+     <h3>Compositions</h3>
+     <p>Create or revise a composition and queue its preview using the Fita MCP in ChatGPT. Completed previews appear under Processing jobs.</p>
+     {detail.compositions.map(c=><article key={c.id}><strong>{c.name}</strong>{c.latest_version&&<><p className="source-meta">Version {c.latest_version.number} · {c.latest_version.segments.length} segments · {duration(c.latest_version.duration_ms)}</p><div className="id-line"><small>Edit ID</small><code>{c.latest_version.id}</code></div></>}</article>)}
+   </>}
+ </section>
+}

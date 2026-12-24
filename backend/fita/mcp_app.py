@@ -16,7 +16,9 @@ from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.routing import Route, Mount
-from fita.core import jobs, security
+from fita.core import jobs, security, media
+from typing_extensions import TypedDict
+from pydantic import StrictInt, StrictStr
 from fita.core.models import Job
 
 HOST = re.compile(r"^[a-z0-9](?:[a-z0-9.-]{0,251})\.ts\.net$")
@@ -26,15 +28,15 @@ CLIENT, REDIRECT = security.CLIENT, security.REDIRECT
 # access tokens before SDK transport processing. DevStack strips untrusted
 # forwarding headers and does not publish this container's port.
 mcp = FastMCP(
-    "Fita", instructions="Fita M0: inspect status, queue a silent synthetic smoke job, check jobs, and retrieve its timestamped test frame. Real media import arrives in M1. Never infer completion from the queue receipt.",
+    "Fita", instructions="Fita M1: inspect status, list collections/projects and sources, define versioned compositions with integer millisecond segments, queue preview renders and inspect jobs. Upload original media through the private web UI. Synthetic smoke tools remain available. Never infer completion from a queue receipt.",
     streamable_http_path="/", stateless_http=True, json_response=True,
     transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
 )
 
 @mcp.tool()
 async def fita_status() -> dict:
-    """Check the foundation milestone, processing profile and recent worker jobs (read only)."""
-    return {"milestone":"M0","processing":settings.PROCESSING,"jobs":await sync_to_async(jobs.list_jobs)()}
+    """Check the current milestone, processing profile and recent worker jobs (read only)."""
+    return {"milestone":"M1","processing":settings.PROCESSING,"jobs":await sync_to_async(jobs.list_jobs)()}
 
 @mcp.tool()
 async def queue_smoke_job() -> dict:
@@ -51,12 +53,73 @@ async def get_demo_frame(job_id: str) -> Image:
     """Return the first frame (timestamp 0 ms) of a completed synthetic smoke job as image content."""
     try:
         target=jobs.artifact_dir(job_id)/"frame.png"
-        succeeded=await Job.objects.filter(pk=job_id,state=Job.State.SUCCEEDED).aexists()
+        succeeded=await Job.objects.filter(pk=job_id,state=Job.State.SUCCEEDED,kind="synthetic_smoke").aexists()
     except (ValueError, django.core.exceptions.ValidationError):
         raise ValueError("Invalid job ID") from None
     if not succeeded or not target.is_file():
         raise ValueError("Job has not produced a frame")
     return Image(path=target,format="png")
+
+
+class Segment(TypedDict):
+    source_id: StrictStr
+    start_ms: StrictInt
+    end_ms: StrictInt
+
+
+@mcp.tool()
+async def list_collections() -> list[dict]:
+    """List the most recent shared workspace collections."""
+    return await sync_to_async(media.collections)()
+
+
+@mcp.tool()
+async def create_collection(name: str) -> dict:
+    """Create a collection for projects."""
+    return await sync_to_async(media.create_collection)(name)
+
+
+@mcp.tool()
+async def list_projects() -> list[dict]:
+    """List projects and their collection IDs."""
+    return await sync_to_async(media.projects)()
+
+
+@mcp.tool()
+async def create_project(collection_id: str, name: str) -> dict:
+    """Create a project in an existing collection."""
+    return await sync_to_async(media.create_project)(collection_id, name)
+
+
+@mcp.tool()
+async def inspect_project(project_id: str) -> dict:
+    """Inspect uploaded source IDs, original durations and composition versions for a project."""
+    return await sync_to_async(media.project_detail)(project_id)
+
+
+@mcp.tool()
+async def create_composition(project_id: str, name: str, segments: list[Segment]) -> dict:
+    """Create an immutable version 1 from ordered source segments; start_ms inclusive, end_ms exclusive."""
+    return await sync_to_async(media.create_composition)(project_id, name, segments)
+
+
+@mcp.tool()
+async def revise_composition(composition_id: str, segments: list[Segment]) -> dict:
+    """Create a new version of an existing composition without changing earlier versions."""
+    return await sync_to_async(media.revise_composition)(composition_id, segments)
+
+
+@mcp.tool()
+async def list_edit_versions(composition_id: str) -> dict:
+    """Inspect a composition and its most recent immutable edit versions."""
+    return await sync_to_async(media.composition_versions)(composition_id)
+
+
+@mcp.tool()
+async def render_composition(edit_id: str) -> dict:
+    """Queue a low-resolution rendition of the specified edit version. Poll list_jobs for completion."""
+    return await sync_to_async(media.queue_rendition)(edit_id)
+
 
 def base(request):
     # There is deliberately no public arbitrary host support. For local CI

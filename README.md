@@ -7,8 +7,8 @@ See [ROADMAP.md](ROADMAP.md) for the approved milestones.
 
 This initial vertical slice contains a private shared workspace with Django accounts, a separate
 authenticated MCP server and a Huey worker. The smoke job creates a one-second
-silent synthetic video and PNG (no personal media or audio). M1 adds real imports
-and multi-source compositions. No paid AI API is used.
+silent synthetic video and PNG (no personal media or audio). M1 extends this foundation
+with real imports and multi-source compositions. No paid AI API is used.
 
 ### Run locally
 
@@ -72,12 +72,49 @@ The Compose environment defines low-resource `FITA_PREVIEW_WIDTH`,
 variables. Synthetic demo preview uses its profile; full composition rendering
 and editing settings are future milestones.
 
+### M1 — First Composition
+
+From the private web workspace, create a collection and a project, then upload two
+MP4/MOV or Matroska/WebM videos. Original files are written once to UUID-based
+paths in the private data volume and SHA-256 hashed. The web download and playback
+endpoints require Django authentication and support a single HTTP byte range.
+Uploads are bounded to 128 MiB per file by default; source duration is bounded to
+10 minutes. Only the private web route accepts media file uploads.
+
+Use the Fita MCP to inspect the project, create a composition, and render its
+preview. For example, with the actual project and source IDs from the application:
+
+```json
+{"project_id":"<project UUID>","name":"First cut","segments":[
+  {"source_id":"<first UUID>","start_ms":0,"end_ms":1500},
+  {"source_id":"<second UUID>","start_ms":200,"end_ms":1600}
+]}
+```
+
+Call `create_composition`, then `render_composition` with its returned edit ID;
+poll `list_jobs` and play the completed preview from the private workspace.
+`revise_composition` creates a new immutable edit version and preserves earlier
+versions. Each interval is half-open, with integer millisecond timestamps in the
+original source. Output boundaries are exact frame indices at the stored preview
+FPS; each interval rounds up to a whole output frame, reported in the rendition
+profile. Audio is preserved when present, with silent intervals for silent sources.
+If every source is silent the rendered video has no audio track. The first version
+limits recipes to 16 segments and 120 seconds of requested duration.
+
+For an opt-in synthetic end-to-end worker smoke: 
+
+```sh
+docker compose -f .devstack/compose.yaml exec web python manage.py smoke_composition
+```
+
+This creates synthetic records, never reads personal media, and verifies original
+hashes and the rendered preview.
+
 ### Limitations
 
-M0 is only a foundation slice: real media uploads, Range handling for large
-playback, editing, transcription, music and rendering final compositions are
-future milestones. A single worker processes small demo jobs and reconciles
-interrupted work; the private web authentication and MCP access are separate
+M1 is not a finished editor: analysis, arbitrary frame retrieval, effects, captions,
+music and final export are future milestones. A single worker processes bounded
+jobs and reconciles interrupted work; the private web authentication and MCP access are separate
 from the DevStack operator session. Runtime switching makes Fita temporarily
 unavailable without deleting its named volume. For security, never publish
 the private web setup route or include private media in CI.
