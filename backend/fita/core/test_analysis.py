@@ -142,3 +142,18 @@ class AnalysisTests(TransactionTestCase):
             self.assertFalse(image.get("isError", False), image)
             self.assertEqual(image["content"][0]["type"], "image")
             self.assertEqual(image["content"][0]["mimeType"], "image/png")
+
+    def test_failed_old_pipeline_retried_once(self):
+        asset = self.upload()
+        row = AssetAnalysis.objects.get(pk=asset["analysis"]["id"])
+        row.profile = {**row.profile, "pipeline": 1}
+        row.save(update_fields=["profile"])
+        with patch.object(analysis, "render_analysis", side_effect=analysis.AnalysisError("old pipeline")):
+            jobs.process_job.call_local(str(row.job.id))
+        analysis.backfill_sources()
+        analysis.backfill_sources()
+        latest = AssetAnalysis.objects.filter(source_id=asset["id"]).latest("number")
+        self.assertEqual(latest.number, 2)
+        self.assertEqual(latest.profile["pipeline"], analysis.PIPELINE)
+        self.assertEqual(latest.job.state, Job.State.QUEUED)
+        self.assertEqual(AssetAnalysis.objects.filter(source_id=asset["id"]).count(), 2)

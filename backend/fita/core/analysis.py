@@ -4,6 +4,7 @@ Preview-relative scene and frame timestamps are quantized to the analysis FPS.
 No external service receives media; Whisper runs locally in a bounded subprocess.
 """
 import json
+import logging
 import math
 import re
 import shutil
@@ -17,13 +18,17 @@ from . import media
 from .models import AssetAnalysis, Job, SourceAsset
 
 
+logger = logging.getLogger(__name__)
+PIPELINE = 2
+
+
 class AnalysisError(ValueError):
     pass
 
 
 def analysis_profile():
     return {**settings.ANALYSIS, **{k: v for k, v in settings.PROCESSING.items() if k.startswith("preview_")},
-            "pipeline": 1}
+            "pipeline": PIPELINE}
 
 
 @transaction.atomic
@@ -45,6 +50,13 @@ def backfill_sources():
     # Each pending source receives exactly one initial version.
     for source_id in SourceAsset.objects.filter(analyses__isnull=True).order_by("created_at").values_list("id", flat=True)[:20]:
         queue_analysis(source_id, initial=True)
+    # Only failed results from older pipeline revisions are retried automatically.
+    # Successful prior versions and same-revision failures remain untouched.
+    for source in SourceAsset.objects.filter(analyses__job__state=Job.State.FAILED).exclude(
+            analyses__profile__pipeline=PIPELINE).distinct().order_by("created_at")[:20]:
+        latest = source.analyses.select_related("job").order_by("-number").first()
+        if latest.job.state == Job.State.FAILED and latest.profile.get("pipeline", 0) < PIPELINE:
+            queue_analysis(source.id)
 
 
 def summary(row):
@@ -161,8 +173,24 @@ def transcribe(audio, output, profile, duration):
                        check=True, timeout=profile["transcription_timeout"],
                        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         result = json.loads(output.read_text(encoding="utf-8"))
-    except (OSError, subprocess.SubprocessError, ValueError):
-        raise AnalysisError("Local Whisper transcription failed (model unavailable, timeout or worker resource limit). Retry after checking worker and model access.") from None
+    except subprocess.CalledProcessError as exc:
+        stderr = (exc.stderr or b"").decode(errors="replace")
+        # Log only bounded, whitelisted diagnostic categories; never dump media,
+        # model download URLs, request headers or raw exception traces.
+        failure = re.search(r"FITA_WHISPER_FAILURE (model_load) ([A-Za-z0-9_]{1,80})", stderr)
+        cause = f"{failure.group(1)}: {failure.group(2)}" if failure else f"process exit {exc.returncode}"
+        if "socksio" in stderr:
+            cause = "SOCKS dependency missing"
+        elif "PermissionError" in stderr:
+            cause = "model cache permission denied"
+        elif "HTTPStatusError" in stderr or "HfHubHTTPError" in stderr:
+            cause += " (model HTTP request failed)"
+        logger.warning("Local Whisper failed: %s", cause)
+        raise AnalysisError(f"Local Whisper failed: {cause}. Check model download access and retry.") from None
+    except subprocess.TimeoutExpired:
+        raise AnalysisError("Local Whisper transcription timed out. Retry after checking worker resources.") from None
+    except (OSError, ValueError):
+        raise AnalysisError("Local Whisper could not start or returned an invalid result.") from None
     return {"status": "completed", **result}
 
 
