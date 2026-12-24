@@ -5,7 +5,7 @@ from django.contrib.auth.forms import UserCreationForm
 from django.db import connection, transaction
 from django.http import FileResponse, HttpResponse, JsonResponse, Http404
 from django.middleware.csrf import get_token
-from django.views.decorators.http import require_GET, require_POST
+from django.views.decorators.http import require_GET, require_POST, require_http_methods
 from django.views.decorators.csrf import ensure_csrf_cookie
 from . import security, jobs
 from .models import Job
@@ -83,7 +83,7 @@ def _not_auth():
 def status(request):
     if not _authenticated(request):
         return _not_auth()
-    return JsonResponse({"milestone":"M0","processing":settings.PROCESSING,"jobs":jobs.list_jobs()})
+    return JsonResponse({"milestone":"M1","processing":settings.PROCESSING,"jobs":jobs.list_jobs()})
 
 @require_POST
 def queue(request):
@@ -91,7 +91,7 @@ def queue(request):
         return _not_auth()
     return JsonResponse(jobs.create_job(),status=202)
 
-@require_GET
+@require_http_methods(["GET", "HEAD"])
 def artifact(request, identifier, name):
     if not _authenticated(request):
         return _not_auth()
@@ -100,8 +100,8 @@ def artifact(request, identifier, name):
     path=jobs.artifact_dir(identifier)/name
     if not path.is_file():
         raise Http404
-    # M0 smoke preview is tiny. Full Range/large-file streaming is M1.
-    return FileResponse(path.open("rb"),content_type="video/mp4" if name.endswith(".mp4") else "image/png")
+    from .media_views import serve_media
+    return serve_media(request, path, "video/mp4" if name.endswith(".mp4") else "image/png", name)
 
 @require_GET
 def index(request):

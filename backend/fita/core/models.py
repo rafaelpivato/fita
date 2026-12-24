@@ -18,6 +18,7 @@ class Job(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     state = models.CharField(max_length=16, choices=State.choices, default=State.QUEUED)
     kind = models.CharField(max_length=32, default="synthetic_smoke")
+    rendition = models.OneToOneField("Rendition", on_delete=models.PROTECT, null=True, blank=True, related_name="job")
     attempts = models.PositiveSmallIntegerField(default=0)
     error = models.CharField(max_length=200, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -48,3 +49,57 @@ class Token(models.Model):
     kind = models.CharField(max_length=8)
     family = models.UUIDField()
     expires_at = models.DateTimeField()
+
+class Collection(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    name = models.CharField(max_length=120)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+class Project(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    collection = models.ForeignKey(Collection, on_delete=models.PROTECT, related_name="projects")
+    name = models.CharField(max_length=120)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+class SourceAsset(models.Model):
+    """Original bytes are immutable; storage paths are generated from the asset ID."""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    project = models.ForeignKey(Project, on_delete=models.PROTECT, related_name="sources")
+    name = models.CharField(max_length=255)
+    size_bytes = models.PositiveBigIntegerField()
+    sha256 = models.CharField(max_length=64)
+    mime_type = models.CharField(max_length=64)
+    duration_ms = models.PositiveBigIntegerField()
+    width = models.PositiveIntegerField()
+    height = models.PositiveIntegerField()
+    has_audio = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+class Composition(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    project = models.ForeignKey(Project, on_delete=models.PROTECT, related_name="compositions")
+    name = models.CharField(max_length=120)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+class EditVersion(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    composition = models.ForeignKey(Composition, on_delete=models.PROTECT, related_name="versions")
+    number = models.PositiveIntegerField()
+    # Ordered, validated integer-millisecond intervals. No in-place edits.
+    segments = models.JSONField()
+    duration_ms = models.PositiveBigIntegerField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["composition", "number"], name="unique_edit_version")]
+
+
+class Rendition(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    edit = models.ForeignKey(EditVersion, on_delete=models.PROTECT, related_name="renditions")
+    profile = models.JSONField()
+    created_at = models.DateTimeField(auto_now_add=True)

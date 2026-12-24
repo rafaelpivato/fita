@@ -1,6 +1,7 @@
 import React, {useEffect,useState} from "react";
 import {createRoot} from "react-dom/client";
 import "./style.css";
+import {Workspace} from "./Workspace";
 
 type Session = { initialized:boolean; authenticated:boolean; username:string|null; csrf:string };
 type Job = {id:string;kind:string;state:string;attempts:number;error:string;created_at:string};
@@ -55,9 +56,10 @@ function App(){
     {!session.initialized&&<><label htmlFor="confirmation">Confirm password</label><input id="confirmation" type="password" autoComplete="new-password" minLength={12} maxLength={256} value={confirmation} onChange={e=>setConfirmation(e.target.value)} required/></>}
     <button disabled={busy}>{busy?"Please wait…":session.initialized?"Unlock":"Create workspace"}</button></form>
   </section>:<>
-    <section className="hero"><div className="eyebrow">M0 · Foundation</div><h1>Studio overview</h1><p>Verify the local processing pipeline before importing real footage.</p><button disabled={busy} onClick={queue}>Run synthetic smoke test</button></section>
+    <section className="hero"><div className="eyebrow">M1 · First composition</div><h1>Studio overview</h1><p>Import original videos and render compositions through ChatGPT.</p><button disabled={busy} onClick={queue}>Run synthetic smoke test</button></section>
+    <Workspace csrf={session.csrf}/>
     <div className="layout"><section className="panel"><h2>Processing</h2>{status?<dl>{Object.entries(status.processing).map(([k,v])=><div key={k}><dt>{k.replaceAll("_"," ")}</dt><dd>{v}</dd></div>)}</dl>:<p>Loading…</p>}</section>
-    <section className="panel"><h2>Processing jobs</h2>{status?.jobs.length===0?<p>No jobs yet. Run a smoke test to verify FFmpeg and the worker.</p>:status?.jobs.map(j=><article key={j.id}><div className="job-head"><strong>Synthetic test</strong><span className="state">{j.state}</span></div><small>{new Date(j.created_at).toLocaleString()} · {j.attempts} attempt(s)</small>{j.error&&<p>{j.error}</p>}{j.state==="succeeded"&&<video controls playsInline preload="metadata" src={url(`api/jobs/${j.id}/preview.mp4`)}/>}</article>)}</section></div>
+    <section className="panel"><h2>Processing jobs</h2>{status?.jobs.length===0?<p>No jobs yet. Run a smoke test to verify FFmpeg and the worker.</p>:status?.jobs.map(j=><article key={j.id}><div className="job-head"><strong>{j.kind==="composition_preview"?"Composition preview":"Synthetic test"}</strong><span className="state">{j.state}</span></div><small>{new Date(j.created_at).toLocaleString()} · {j.attempts} attempt(s)</small>{j.error&&<p>{j.error}</p>}{j.state==="succeeded"&&<video controls playsInline preload="metadata" src={url(`api/jobs/${j.id}/preview.mp4`)}/>}</article>)}</section></div>
   </>}
  </main>
 }

@@ -1,0 +1,51 @@
+"""Explicit CI/diagnostic task using only silent synthetic fixtures."""
+import hashlib
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+
+from django.core.files import File
+from django.core.management.base import BaseCommand, CommandError
+from fita.core import media, jobs
+from fita.core.models import Job
+
+
+class Command(BaseCommand):
+    help = "Create two silent synthetic sources, queue a composition and verify the real worker."
+
+    def handle(self, *args, **options):
+        collection = media.create_collection("Synthetic smoke fixtures")
+        project = media.create_project(collection["id"], "Two-source composition")
+        sources = []
+        with tempfile.TemporaryDirectory() as directory:
+            for color in ("red", "blue"):
+                path = Path(directory) / f"{color}.mp4"
+                subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi",
+                                "-i", f"color=c={color}:s=160x90:r=8", "-t", "1", "-an", "-c:v", "libx264",
+                                "-threads", "1", "-pix_fmt", "yuv420p", str(path)], check=True, timeout=20)
+                with path.open("rb") as original:
+                    sources.append(media.import_source(project["id"], File(original, name=path.name)))
+        edit = media.create_composition(project["id"], "Two colors", [
+            {"source_id": source["id"], "start_ms": 0, "end_ms": 750} for source in sources
+        ])
+        receipt = media.queue_rendition(edit["id"])
+        identifier = receipt["id"]
+        self.stdout.write(f"Queued composition preview {identifier}")
+        deadline = time.monotonic() + 160
+        while time.monotonic() < deadline:
+            job = Job.objects.get(pk=identifier)
+            if job.state == Job.State.FAILED:
+                raise CommandError(job.error)
+            if job.state == Job.State.SUCCEEDED:
+                output = jobs.artifact_dir(job.pk) / "preview.mp4"
+                result = media.probe(output)
+                if result["has_audio"] or abs(result["duration_ms"] - 1500) > 125:
+                    raise CommandError("Output does not match the expected silent fixture")
+                for source in sources:
+                    if hashlib.sha256(media.source_path(source["id"]).read_bytes()).hexdigest() != source["sha256"]:
+                        raise CommandError("Original changed")
+                self.stdout.write(self.style.SUCCESS(f"PASS: two-source job {identifier}, original hashes unchanged"))
+                return
+            time.sleep(1)
+        raise CommandError("Composition worker smoke timed out")

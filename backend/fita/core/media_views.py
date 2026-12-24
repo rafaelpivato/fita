@@ -1,0 +1,131 @@
+"""Private authenticated M1 endpoints, including bounded asynchronous range reads."""
+import asyncio
+import re
+
+from django.conf import settings
+from django.http import Http404, HttpResponse, JsonResponse, StreamingHttpResponse
+from django.utils.http import content_disposition_header
+from django.views.decorators.http import require_http_methods, require_GET, require_POST
+from . import media
+from .models import SourceAsset
+from .views import _authenticated, _body, _not_auth
+
+RANGE = re.compile(r"bytes=(\d*)-(\d*)\Z")
+
+
+def _error(exc):
+    return JsonResponse({"error": str(exc)}, status=400)
+
+
+@require_http_methods(["GET", "POST"])
+def collections(request):
+    if not _authenticated(request):
+        return _not_auth()
+    if request.method == "GET":
+        return JsonResponse({"collections": media.collections()})
+    try:
+        return JsonResponse(media.create_collection(_body(request).get("name")), status=201)
+    except media.MediaError as exc:
+        return _error(exc)
+
+
+@require_http_methods(["GET", "POST"])
+def projects(request):
+    if not _authenticated(request):
+        return _not_auth()
+    if request.method == "GET":
+        return JsonResponse({"projects": media.projects()})
+    try:
+        payload = _body(request)
+        return JsonResponse(media.create_project(payload.get("collection_id"), payload.get("name")), status=201)
+    except media.MediaError as exc:
+        return _error(exc)
+
+
+@require_GET
+def project(request, identifier):
+    if not _authenticated(request):
+        return _not_auth()
+    try:
+        return JsonResponse(media.project_detail(identifier))
+    except media.MediaError as exc:
+        return _error(exc)
+
+
+@require_POST
+def upload(request, identifier):
+    if not _authenticated(request):
+        return _not_auth()
+    try:
+        # A small allowance covers multipart headers without buffering the media.
+        if int(request.META.get("CONTENT_LENGTH") or 0) > settings.MAX_UPLOAD_BYTES + 65536:
+            raise media.MediaError("Upload exceeds limit")
+        if len(request.FILES.getlist("file")) != 1 or len(request.FILES) != 1:
+            raise media.MediaError("Upload one video at a time")
+        return JsonResponse(media.import_source(identifier, request.FILES["file"]), status=201)
+    except (media.MediaError, ValueError) as exc:
+        return _error(exc)
+
+
+def _range(value, size):
+    if not value:
+        return 0, size - 1, False
+    match = RANGE.fullmatch(value)
+    if not match or len(value) > 100:
+        raise ValueError
+    start, end = match.groups()
+    if not start:
+        if not end or int(end) <= 0:
+            raise ValueError
+        start, end = max(0, size - int(end)), size - 1
+    else:
+        start, end = int(start), min(size - 1, int(end)) if end else size - 1
+        if start >= size or start > end:
+            raise ValueError
+    return start, end, True
+
+
+def serve_media(request, path, mime, filename=None):
+    if not path.is_file():
+        raise Http404
+    size = path.stat().st_size
+    if size == 0:
+        raise Http404
+    headers = {"Accept-Ranges": "bytes", "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
+    try:
+        start, end, partial = _range(request.headers.get("Range"), size)
+    except ValueError:
+        return HttpResponse(status=416, headers={**headers, "Content-Range": f"bytes */{size}"})
+    length = end - start + 1
+    headers["Content-Length"] = str(length)
+    if partial:
+        headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+    if filename:
+        headers["Content-Disposition"] = content_disposition_header(request.GET.get("download") == "1", filename)
+
+    async def chunks():
+        # Django ASGI can consume this iterator without buffering the whole file.
+        with path.open("rb") as source:
+            source.seek(start)
+            remaining = length
+            while remaining:
+                chunk = await asyncio.to_thread(source.read, min(256 * 1024, remaining))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+                yield chunk
+
+    if request.method == "HEAD":
+        return HttpResponse(status=206 if partial else 200, content_type=mime, headers=headers)
+    return StreamingHttpResponse(chunks(), status=206 if partial else 200, content_type=mime, headers=headers)
+
+
+@require_http_methods(["GET", "HEAD"])
+def original(request, identifier):
+    if not _authenticated(request):
+        return _not_auth()
+    try:
+        source = SourceAsset.objects.get(pk=identifier)
+    except SourceAsset.DoesNotExist:
+        raise Http404 from None
+    return serve_media(request, media.source_path(source.id), source.mime_type, source.name)

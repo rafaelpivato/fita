@@ -11,10 +11,12 @@ from .models import Job
 
 def serialize(job):
     return {"id": str(job.id), "kind": job.kind, "state": job.state,
+            "rendition_id": str(job.rendition_id) if job.rendition_id else None,
+            "rendition": {"edit_id": str(job.rendition.edit_id), "profile": job.rendition.profile} if job.rendition_id else None,
             "attempts": job.attempts, "error": job.error, "created_at":job.created_at.isoformat()}
 
 def list_jobs():
-    return [serialize(x) for x in Job.objects.order_by("-created_at")[:20]]
+    return [serialize(x) for x in Job.objects.select_related("rendition").order_by("-created_at")[:20]]
 
 def create_job():
     job = Job.objects.create()
@@ -49,10 +51,17 @@ def process_job(identifier):
     if not updated:
         return
     try:
-        run_demo(identifier)
+        job = Job.objects.select_related("rendition__edit").get(pk=identifier)
+        if job.kind == "composition_preview" and job.rendition_id:
+            from .media import render_preview
+            render_preview(job)
+        elif job.kind == "synthetic_smoke":
+            run_demo(identifier)
+        else:
+            raise ValueError("Unsupported job kind")
     except (OSError, subprocess.SubprocessError, ValueError):
         Job.objects.filter(pk=identifier).update(state=Job.State.FAILED,
-            error="Synthetic FFmpeg processing failed; inspect worker health.",updated_at=timezone.now())
+            error="FFmpeg processing failed; inspect worker health.",updated_at=timezone.now())
         return
     Job.objects.filter(pk=identifier).update(state=Job.State.SUCCEEDED,error="",updated_at=timezone.now())
 

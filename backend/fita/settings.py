@@ -83,3 +83,11 @@ PROCESSING = {
 }
 if any(PROCESSING[x] % 2 for x in ("preview_width", "preview_height", "export_width", "export_height")):
     raise ValueError("Video dimensions must be even")
+
+# M1 bounds are deliberately smaller than DevStack's 256 MiB request ceiling.
+MAX_UPLOAD_BYTES = _setting("FITA_MAX_UPLOAD_BYTES", 128 * 1024 * 1024, 1024, 250 * 1024 * 1024)
+MAX_SOURCE_MS = _setting("FITA_MAX_SOURCE_MS", 600_000, 1000, 3_600_000)
+MAX_COMPOSITION_MS = _setting("FITA_MAX_COMPOSITION_MS", 120_000, 1000, 120_000)
+MAX_SEGMENTS = 16
+# Always spool multipart video files to disk rather than buffering them in RAM.
+FILE_UPLOAD_MAX_MEMORY_SIZE = 0
