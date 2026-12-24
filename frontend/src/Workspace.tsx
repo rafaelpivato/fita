@@ -1,4 +1,5 @@
 import React,{useEffect,useState} from "react";
+import {MediaPlayer} from "./MediaPlayer";
 
 type Collection={id:string;name:string};
 type Project={id:string;collection_id:string;name:string};
@@ -77,12 +78,12 @@ export function Workspace({csrf}:{csrf:string}){
      {detail.sources.length===0?<p>No videos yet.</p>:detail.sources.map(s=><article key={s.id}><strong>{s.name}</strong><p className="source-meta">{duration(s.duration_ms)} · {s.width} × {s.height} · {(s.size_bytes/1048576).toFixed(2)} MiB · {s.has_audio?"Audio":"Silent"}</p><div className="id-line"><small>Source ID</small><code>{s.id}</code></div><a href={url("api/sources/"+s.id+"/original?download=1")}>Download original</a>
       <p className="source-meta" role="status">Analysis: <strong>{s.analysis?.state||"Waiting to queue"}</strong>{s.analysis&&" · v"+s.analysis.number}</p>
       {s.analysis?.error&&<p role="alert" className="error">{s.analysis.error}</p>}
-      {s.analysis?.state==="succeeded"&&<><p className="source-meta">{s.analysis.transcription_status==="no_speech"?"No speech detected":s.analysis.transcription_status==="no_audio"?"No audio track":s.analysis.transcription_status==="silent_audio"?"Silent audio":s.analysis.transcript_count+" transcript segments"+(s.analysis.language?" ("+s.analysis.language+")":"")} · {s.analysis.silence_count} silences · {s.analysis.scene_count} scene changes · {s.analysis.frames.length} frames</p><video controls playsInline preload="metadata" src={url("api/jobs/"+s.analysis.job_id+"/preview.mp4")}/></>}
+      {s.analysis?.state==="succeeded"&&<><p className="source-meta">{s.analysis.transcription_status==="no_speech"?"No speech detected":s.analysis.transcription_status==="no_audio"?"No audio track":s.analysis.transcription_status==="silent_audio"?"Silent audio":s.analysis.transcript_count+" transcript segments"+(s.analysis.language?" ("+s.analysis.language+")":"")} · {s.analysis.silence_count} silences · {s.analysis.scene_count} scene changes · {s.analysis.frames.length} frames</p><MediaPlayer src={url("api/jobs/"+s.analysis.job_id+"/preview.mp4")} label="Play source preview"/></>}
      </article>)}
      <h3>Compositions</h3>
      <p>Review the latest edit preview here. Revise with ChatGPT or export the exact version when ready.</p>
      {detail.compositions.map(c=><article key={c.id}><strong>{c.name}</strong>{c.latest_version&&<><p className="source-meta">Version {c.latest_version.number} · {c.latest_version.segments.length} segments · {duration(c.latest_version.duration_ms)}</p><div className="id-line"><small>Edit ID</small><code>{c.latest_version.id}</code></div>
-       {c.latest_version.renditions.map(r=><div key={r.id}><p className="source-meta">{r.kind==="composition_export"?"Export":"Preview"} · {r.state}</p>{r.error&&<p className="error">{r.error}</p>}{r.state==="succeeded"&&<>{r.kind==="composition_preview"?<video controls playsInline preload="metadata" src={url("api/jobs/"+r.id+"/preview.mp4")}/>:<a href={url("api/jobs/"+r.id+"/export.mp4?download=1")}>Download final MP4</a>}</>}</div>)}
+       {c.latest_version.renditions.map(r=><div key={r.id}><p className="source-meta">{r.kind==="composition_export"?"Export":"Preview"} · {r.state}</p>{r.error&&<p className="error">{r.error}</p>}{r.state==="succeeded"&&<><MediaPlayer src={url("api/jobs/"+r.id+(r.kind==="composition_export"?"/export.mp4":"/preview.mp4"))} label={r.kind==="composition_export"?"Play final export":"Play preview"}/></>}</div>)}
        <button disabled={busy||c.latest_version.renditions.some(r=>r.kind==="composition_export"&&["queued","running"].includes(r.state))} onClick={()=>void action(async()=>{await request("api/edits/"+c.latest_version!.id+"/export",csrf,{});setDetail(await request<Detail>("api/projects/"+projectId,csrf));setNotice("Export queued.");})}>Export version {c.latest_version.number}</button></>}</article>)}
    </>}
  </section>
