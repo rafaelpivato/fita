@@ -1,0 +1,238 @@
+"""OAuth using Django accounts + MCP endpoint. No arbitrary file/command access."""
+import os
+import re
+from contextlib import asynccontextmanager
+from html import escape
+from urllib.parse import urlencode
+os.environ.setdefault("DJANGO_SETTINGS_MODULE", "fita.settings")
+import django
+django.setup()
+
+from asgiref.sync import sync_to_async
+from django.conf import settings
+from mcp.server.fastmcp import FastMCP, Image
+from mcp.server.transport_security import TransportSecuritySettings
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from starlette.routing import Route, Mount
+from fita.core import jobs, security
+from fita.core.models import Job
+
+HOST = re.compile(r"^[a-z0-9](?:[a-z0-9.-]{0,251})\.ts\.net$")
+PREFIX = "/fita/mcp"
+CLIENT, REDIRECT = security.CLIENT, security.REDIRECT
+# Stateless JSON Streamable HTTP. The outer gate enforces host/origin and
+# access tokens before SDK transport processing. DevStack strips untrusted
+# forwarding headers and does not publish this container's port.
+mcp = FastMCP(
+    "Fita", instructions="Fita M0: inspect status, queue a silent synthetic smoke job, check jobs, and retrieve its timestamped test frame. Real media import arrives in M1. Never infer completion from the queue receipt.",
+    streamable_http_path="/", stateless_http=True, json_response=True,
+    transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
+)
+
+@mcp.tool()
+async def fita_status() -> dict:
+    """Check the foundation milestone, processing profile and recent worker jobs (read only)."""
+    return {"milestone":"M0","processing":settings.PROCESSING,"jobs":await sync_to_async(jobs.list_jobs)()}
+
+@mcp.tool()
+async def queue_smoke_job() -> dict:
+    """Queue a one-second silent synthetic FFmpeg test video; returns a job receipt, not completion."""
+    return await sync_to_async(jobs.create_job)()
+
+@mcp.tool()
+async def list_jobs() -> list[dict]:
+    """List the 20 most recent processing jobs, including their execution state."""
+    return await sync_to_async(jobs.list_jobs)()
+
+@mcp.tool()
+async def get_demo_frame(job_id: str) -> Image:
+    """Return the first frame (timestamp 0 ms) of a completed synthetic smoke job as image content."""
+    try:
+        target=jobs.artifact_dir(job_id)/"frame.png"
+        succeeded=await Job.objects.filter(pk=job_id,state=Job.State.SUCCEEDED).aexists()
+    except (ValueError, django.core.exceptions.ValidationError):
+        raise ValueError("Invalid job ID") from None
+    if not succeeded or not target.is_file():
+        raise ValueError("Job has not produced a frame")
+    return Image(path=target,format="png")
+
+def base(request):
+    # There is deliberately no public arbitrary host support. For local CI
+    # only, a trusted process environment may specify a fixed origin.
+    configured=os.environ.get("FITA_MCP_BASE")
+    if configured:
+        return configured.rstrip("/")
+    host=request.headers.get("host","")
+    if (not HOST.fullmatch(host) or request.headers.get("x-forwarded-host") != host
+        or request.headers.get("x-forwarded-proto") != "https"
+        or request.headers.get("x-forwarded-prefix") != PREFIX):
+        return None
+    return "https://"+host+PREFIX
+
+def metadata_url(resource, kind):
+    from urllib.parse import urlsplit
+    url=urlsplit(resource)
+    return f"{url.scheme}://{url.netloc}/.well-known/{kind}{url.path}"
+
+def no_cache(response):
+    response.headers["Cache-Control"]="no-store"
+    response.headers["Referrer-Policy"]="no-referrer"
+    response.headers["X-Content-Type-Options"]="nosniff"
+    response.headers["X-Frame-Options"]="DENY"
+    return response
+
+def bad(code="invalid_request", status=400):
+    return no_cache(JSONResponse({"error":code},status_code=status))
+
+async def health(request):
+    return JSONResponse({"status":"ok","service":"mcp"})
+
+async def protected_metadata(request):
+    resource=base(request)
+    if not resource:
+        return bad()
+    return no_cache(JSONResponse({"resource":resource,"authorization_servers":[resource],
+        "scopes_supported":[security.SCOPE],"bearer_methods_supported":["header"]}))
+
+async def authorization_metadata(request):
+    resource=base(request)
+    if not resource:
+        return bad()
+    return no_cache(JSONResponse({
+        "issuer":resource,
+        "authorization_endpoint":resource+"/oauth/authorize",
+        "token_endpoint":resource+"/oauth/token",
+        "response_types_supported":["code"],
+        "grant_types_supported":["authorization_code","refresh_token"],
+        "token_endpoint_auth_methods_supported":["none"],
+        "code_challenge_methods_supported":["S256"],
+        "client_id_metadata_document_supported":True,
+        "scopes_supported":[security.SCOPE],
+        "authorization_response_iss_parameter_supported":True,
+    }))
+
+def consent(resource, identifier, error=""):
+    destination=escape(resource+"/oauth/approve",quote=True)
+    text=f'''<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>Fita · Authorize ChatGPT</title><style>body{{font:16px system-ui;max-width:420px;margin:8vh auto;padding:24px;color:#14201d;background:#f5f4ee}}input,button{{font:inherit;padding:12px;width:100%;box-sizing:border-box;margin:6px 0}}button{{background:#173c35;color:white;border:0;border-radius:8px}}p{{line-height:1.5}}</style>
+    <h1>Connect Fita to ChatGPT</h1><p>Grant access to Fita's MCP read and write tools. Authenticate with your Fita account.</p>
+    <p role="alert">{escape(error)}</p><form method="post" action="{destination}">
+    <input type="hidden" name="request_id" value="{escape(identifier,quote=True)}">
+    <label for="username">Username</label><input id="username" name="username" autocomplete="username" required maxlength="150">
+    <label for="password">Password</label><input id="password" type="password" name="password" autocomplete="current-password" required maxlength="256">
+    <button type="submit">Authorize ChatGPT</button></form></html>'''
+    response=no_cache(HTMLResponse(text,status_code=403 if error else 200))
+    response.headers["Content-Security-Policy"]="default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https://chatgpt.com; frame-ancestors 'none'; base-uri 'none'"
+    return response
+
+async def authorize(request):
+    resource=base(request)
+    q=request.query_params
+    if (not resource or q.get("client_id")!=CLIENT or q.get("redirect_uri")!=REDIRECT
+        or q.get("response_type")!="code" or q.get("resource",resource)!=resource
+        or q.get("code_challenge_method")!="S256" or not security.PKCE.fullmatch(q.get("code_challenge",""))
+        or q.get("scope",security.SCOPE) not in ("",security.SCOPE) or len(q.get("state",""))>1024):
+        return bad()
+    if not await sync_to_async(security.initialized)():
+        return no_cache(HTMLResponse("<h1>Fita setup required</h1><p>Create the first account in the private Fita web interface before connecting ChatGPT.</p>",status_code=409))
+    pending=await sync_to_async(security.begin)(q["code_challenge"],resource,q.get("state",""))
+    if not pending:
+        return bad("temporarily_unavailable",503)
+    identifier,browser=pending
+    response=consent(resource,identifier)
+    response.set_cookie("fita_oauth",browser,max_age=600,secure=resource.startswith("https:"),httponly=True,samesite="lax",path="/")
+    return response
+
+async def small_form(request):
+    if not request.headers.get("content-type","").startswith("application/x-www-form-urlencoded"):
+        return None
+    from urllib.parse import parse_qs
+    body=bytearray()
+    async for chunk in request.stream():
+        body.extend(chunk)
+        if len(body)>16384:
+            return None
+    try:
+        decoded=parse_qs(body.decode(),keep_blank_values=True,max_num_fields=16)
+        if any(len(values)!=1 for values in decoded.values()):
+            return None
+        return {key:values[0] for key,values in decoded.items()}
+    except (ValueError,UnicodeError):
+        return None
+
+async def approve(request):
+    resource=base(request)
+    if not resource:
+        return bad()
+    form=await small_form(request)
+    if not form:
+        return bad()
+    identifier=form.get("request_id","")
+    browser=request.cookies.get("fita_oauth","")
+    # Form token is bound to an HttpOnly same-site browser cookie.
+    from django.utils import timezone
+    from fita.core.models import Authorization
+    pending=await sync_to_async(lambda:Authorization.objects.filter(pk=identifier,resource=resource,
+          browser_hash=security.digest(browser),expires_at__gt=timezone.now()).exists())()
+    if not pending:
+        return bad("invalid_request")
+    user = await sync_to_async(security.authenticate_user)(form.get("username"),form.get("password"))
+    if user is None:
+        return consent(resource,identifier,"Invalid credentials or temporarily locked. Try again.")
+    result=await sync_to_async(security.approve)(identifier,browser,resource,user)
+    if not result:
+        return bad()
+    code,state=result
+    response=no_cache(RedirectResponse(REDIRECT+"?"+urlencode({"code":code,"state":state,"iss":resource}),status_code=303))
+    response.delete_cookie("fita_oauth",path="/")
+    return response
+
+async def token(request):
+    resource=base(request)
+    form=await small_form(request)
+    if not resource or not form or form.get("client_id")!=CLIENT or form.get("resource",resource)!=resource:
+        return bad("invalid_client")
+    if form.get("grant_type")=="authorization_code" and form.get("redirect_uri")==REDIRECT:
+        result=await sync_to_async(security.exchange)(form.get("code"),form.get("code_verifier"),resource)
+    elif form.get("grant_type")=="refresh_token":
+        result=await sync_to_async(security.rotate)(form.get("refresh_token"),resource)
+    else:
+        return bad("unsupported_grant_type")
+    return no_cache(JSONResponse(result)) if result else bad("invalid_grant")
+
+class ProtectedMCP:
+    def __init__(self, downstream):
+        self.downstream=downstream
+    async def __call__(self, scope, receive, send):
+        request=Request(scope,receive)
+        resource=base(request)
+        if not resource:
+            return await bad()(scope,receive,send)
+        from urllib.parse import urlsplit
+        u=urlsplit(resource)
+        if request.headers.get("origin") not in (None,"https://chatgpt.com",f"{u.scheme}://{u.netloc}"):
+            return await Response(status_code=403)(scope,receive,send)
+        header=request.headers.get("authorization","")
+        bearer=header[7:] if header.startswith("Bearer ") else ""
+        if not await sync_to_async(security.valid)(bearer,resource):
+            challenge='Bearer resource_metadata="'+metadata_url(resource,"oauth-protected-resource")+'"'
+            return await Response(status_code=401,headers={"WWW-Authenticate":challenge,"Cache-Control":"no-store"})(scope,receive,send)
+        return await self.downstream(scope,receive,send)
+
+transport=mcp.streamable_http_app()
+@asynccontextmanager
+async def lifespan(_app):
+    async with mcp.session_manager.run():
+        yield
+
+app=Starlette(routes=[
+    Route("/healthz",health,methods=["GET"]),
+    Route("/.well-known/oauth-protected-resource",protected_metadata),
+    Route("/.well-known/oauth-authorization-server",authorization_metadata),
+    Route("/oauth/authorize",authorize,methods=["GET"]),
+    Route("/oauth/approve",approve,methods=["POST"]),
+    Route("/oauth/token",token,methods=["POST"]),
+    Mount("/",app=ProtectedMCP(transport)),
+],lifespan=lifespan)

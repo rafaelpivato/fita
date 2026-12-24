@@ -1,0 +1,5 @@
+[[tasks]]
+name = "smoke-worker"
+service = "web"
+mode = "exec"
+command = ["python", "manage.py", "smoke_worker"]
