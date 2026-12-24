@@ -19,7 +19,7 @@ from .models import AssetAnalysis, Job, SourceAsset
 
 
 logger = logging.getLogger(__name__)
-PIPELINE = 2
+PIPELINE = 3
 
 
 class AnalysisError(ValueError):
@@ -177,7 +177,7 @@ def transcribe(audio, output, profile, duration):
         stderr = (exc.stderr or b"").decode(errors="replace")
         # Log only bounded, whitelisted diagnostic categories; never dump media,
         # model download URLs, request headers or raw exception traces.
-        failure = re.search(r"FITA_WHISPER_FAILURE (model_load) ([A-Za-z0-9_]{1,80})", stderr)
+        failure = re.search(r"FITA_WHISPER_FAILURE (model_load|inference) ([A-Za-z0-9_]{1,80})", stderr)
         cause = f"{failure.group(1)}: {failure.group(2)}" if failure else f"process exit {exc.returncode}"
         if "socksio" in stderr:
             cause = "SOCKS dependency missing"

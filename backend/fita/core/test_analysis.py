@@ -157,3 +157,15 @@ class AnalysisTests(TransactionTestCase):
         self.assertEqual(latest.profile["pipeline"], analysis.PIPELINE)
         self.assertEqual(latest.job.state, Job.State.QUEUED)
         self.assertEqual(AssetAnalysis.objects.filter(source_id=asset["id"]).count(), 2)
+
+    def test_canonical_wav_decoding_without_pyav(self):
+        import wave
+        import struct
+        from .transcribe import pcm_samples
+        audio = self.root / "pcm.wav"
+        with wave.open(str(audio), "wb") as writer:
+            writer.setnchannels(1)
+            writer.setsampwidth(2)
+            writer.setframerate(16000)
+            writer.writeframes(struct.pack("<hhhh", -32768, -16384, 0, 16384))
+        self.assertEqual(pcm_samples(audio).tolist(), [-1.0, -0.5, 0.0, 0.5])

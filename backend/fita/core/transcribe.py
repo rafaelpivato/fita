@@ -2,7 +2,22 @@
 import json
 import os
 import sys
+import wave
 from pathlib import Path
+
+
+def pcm_samples(path):
+    """Decode the worker's canonical mono 16 kHz signed WAV without PyAV.
+
+    FFmpeg already normalized source audio; faster-whisper accepts a float32
+    NumPy array directly. This avoids a second decoder and PyAV API drift.
+    """
+    import numpy as np
+    with wave.open(str(path), "rb") as audio:
+        if (audio.getnchannels(), audio.getsampwidth(), audio.getframerate(), audio.getcomptype()) != (1, 2, 16000, "NONE"):
+            raise ValueError("Expected mono 16 kHz signed PCM audio")
+        samples = np.frombuffer(audio.readframes(audio.getnframes()), dtype="<i2").astype(np.float32)
+    return samples / 32768.0
 
 
 def main():
@@ -12,6 +27,8 @@ def main():
     os.environ.setdefault("HF_HOME", cache)
     os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
     os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
+    import onnxruntime
+    onnxruntime.disable_telemetry_events()
     from faster_whisper import WhisperModel
     duration_ms = int(duration_ms)
     try:
@@ -25,16 +42,21 @@ def main():
         except Exception as exc:
             print(f"FITA_WHISPER_FAILURE model_load {type(exc).__name__}", file=sys.stderr, flush=True)
             raise
-    segments, info = model.transcribe(audio, beam_size=1, vad_filter=True,
-                                      condition_on_previous_text=False)
     result = []
-    for segment in segments:
-        begin = max(0, min(duration_ms, round(segment.start * 1000)))
-        end = max(begin, min(duration_ms, round(segment.end * 1000)))
-        text = segment.text.strip()
-        if end > begin and text:
-            result.append({"start_ms": begin, "end_ms": end, "text": text})
-    Path(output).write_text(json.dumps({"language": info.language, "segments": result}, ensure_ascii=False),
+    try:
+        samples = pcm_samples(audio)
+        segments, info = model.transcribe(samples, beam_size=1, vad_filter=True,
+                                          condition_on_previous_text=False)
+        for segment in segments:
+            begin = max(0, min(duration_ms, round(segment.start * 1000)))
+            end = max(begin, min(duration_ms, round(segment.end * 1000)))
+            text = segment.text.strip()
+            if end > begin and text:
+                result.append({"start_ms": begin, "end_ms": end, "text": text})
+    except Exception as exc:
+        print(f"FITA_WHISPER_FAILURE inference {type(exc).__name__}", file=sys.stderr, flush=True)
+        raise
+    Path(output).write_text(json.dumps({"status": "completed" if result else "no_speech", "language": info.language if result else None, "segments": result}, ensure_ascii=False),
                             encoding="utf-8")
 
 
