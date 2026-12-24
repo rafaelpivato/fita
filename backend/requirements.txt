@@ -3,3 +3,4 @@ huey==3.5.5
 mcp==1.30.0
 uvicorn==0.58.0
 python-multipart==0.0.37
+faster-whisper==1.2.1

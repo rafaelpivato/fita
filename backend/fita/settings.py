@@ -91,3 +91,17 @@ MAX_COMPOSITION_MS = _setting("FITA_MAX_COMPOSITION_MS", 120_000, 1000, 120_000)
 MAX_SEGMENTS = 16
 # Always spool multipart video files to disk rather than buffering them in RAM.
 FILE_UPLOAD_MAX_MEMORY_SIZE = 0
+
+# M2 local CPU transcription. Model weights are cached in the persistent volume;
+# source data never leaves the workstation.
+ANALYSIS = {
+    "whisper_model": os.environ.get("FITA_WHISPER_MODEL", "tiny"),
+    "cpu_threads": _setting("FITA_WHISPER_THREADS", 2, 1, 8),
+    "transcription_timeout": _setting("FITA_TRANSCRIPTION_TIMEOUT", 900, 60, 3600),
+    "silence_db": -35,
+    "silence_min_ms": 300,
+    "scene_threshold": 0.32,
+    "max_frames": 16,
+}
+if ANALYSIS["whisper_model"] not in ("tiny", "base", "small", "medium"):
+    raise ValueError("FITA_WHISPER_MODEL must be a multilingual Whisper model: tiny, base, small or medium")

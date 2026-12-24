@@ -46,7 +46,10 @@ def project_data(row):
 
 
 def source_data(row):
+    from .analysis import summary
+    latest = row.analyses.select_related("job").order_by("-number").first()
     return {"id": str(row.id), "project_id": str(row.project_id), "name": row.name,
+            "analysis": summary(latest) if latest else None,
             "size_bytes": row.size_bytes, "sha256": row.sha256, "mime_type": row.mime_type,
             "duration_ms": row.duration_ms, "width": row.width, "height": row.height,
             "has_audio": row.has_audio}
@@ -147,8 +150,11 @@ def import_source(project_id, upload):
         if metadata["mime_type"] == "video/webm" and not name.lower().endswith(".webm"):
             metadata["mime_type"] = "video/x-matroska"
         temp.replace(target)
-        row = SourceAsset.objects.create(id=asset_id, project=project, name=name, size_bytes=total,
-                                         sha256=digest.hexdigest(), **metadata)
+        with transaction.atomic():
+            row = SourceAsset.objects.create(id=asset_id, project=project, name=name, size_bytes=total,
+                                             sha256=digest.hexdigest(), **metadata)
+            from .analysis import queue_analysis
+            queue_analysis(row.id, initial=True)
     except Exception:
         shutil.rmtree(directory, ignore_errors=True)
         raise

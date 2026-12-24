@@ -16,7 +16,7 @@ from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.routing import Route, Mount
-from fita.core import jobs, security, media
+from fita.core import jobs, security, media, analysis
 from typing_extensions import TypedDict
 from pydantic import StrictInt, StrictStr
 from fita.core.models import Job
@@ -28,7 +28,7 @@ CLIENT, REDIRECT = security.CLIENT, security.REDIRECT
 # access tokens before SDK transport processing. DevStack strips untrusted
 # forwarding headers and does not publish this container's port.
 mcp = FastMCP(
-    "Fita", instructions="Fita M1: inspect status, list collections/projects and sources, define versioned compositions with integer millisecond segments, queue preview renders and inspect jobs. Upload original media through the private web UI. Synthetic smoke tools remain available. Never infer completion from a queue receipt.",
+    "Fita", instructions="Fita M2: inspect collections/projects, automatic source analysis, transcripts, scenes, silence intervals and timestamped frames; create and render immutable compositions. Upload original media through the private web UI. Synthetic smoke tools remain available. Never infer completion from a queue receipt.",
     streamable_http_path="/", stateless_http=True, json_response=True,
     transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
 )
@@ -36,7 +36,7 @@ mcp = FastMCP(
 @mcp.tool()
 async def fita_status() -> dict:
     """Check the current milestone, processing profile and recent worker jobs (read only)."""
-    return {"milestone":"M1","processing":settings.PROCESSING,"jobs":await sync_to_async(jobs.list_jobs)()}
+    return {"milestone":"M2","processing":settings.PROCESSING,"jobs":await sync_to_async(jobs.list_jobs)()}
 
 @mcp.tool()
 async def queue_smoke_job() -> dict:
@@ -119,6 +119,37 @@ async def list_edit_versions(composition_id: str) -> dict:
 async def render_composition(edit_id: str) -> dict:
     """Queue a low-resolution rendition of the specified edit version. Poll list_jobs for completion."""
     return await sync_to_async(media.queue_rendition)(edit_id)
+
+
+@mcp.tool()
+async def inspect_source_analysis(source_id: str) -> dict:
+    """Inspect a source and its recent analysis versions, job states, frame indices and timestamps."""
+    return await sync_to_async(analysis.inspect)(source_id)
+
+
+@mcp.tool()
+async def read_source_analysis(analysis_id: str, offset: StrictInt = 0, limit: StrictInt = 100) -> dict:
+    """Read completed source metadata, paginated silence intervals and scene changes, and timestamped frame index."""
+    return await sync_to_async(analysis.read_analysis)(analysis_id, offset, limit)
+
+
+@mcp.tool()
+async def read_source_transcript(analysis_id: str, offset: StrictInt = 0, limit: StrictInt = 50) -> dict:
+    """Page through locally generated speech transcript segments in original-source milliseconds."""
+    return await sync_to_async(analysis.transcript_page)(analysis_id, offset, limit)
+
+
+@mcp.tool()
+async def get_source_frame(analysis_id: str, frame_index: StrictInt) -> Image:
+    """Return one representative PNG frame from a completed analysis. Inspect its frame index for original-source timestamp."""
+    path = await sync_to_async(analysis.frame_path)(analysis_id, frame_index)
+    return Image(path=path, format="png")
+
+
+@mcp.tool()
+async def retry_source_analysis(source_id: str) -> dict:
+    """Queue a new immutable analysis version, or return the currently queued/running version."""
+    return await sync_to_async(analysis.queue_analysis)(source_id)
 
 
 def base(request):

@@ -45,7 +45,11 @@ class Command(BaseCommand):
                 for source in sources:
                     if hashlib.sha256(media.source_path(source["id"]).read_bytes()).hexdigest() != source["sha256"]:
                         raise CommandError("Original changed")
-                self.stdout.write(self.style.SUCCESS(f"PASS: two-source job {identifier}, original hashes unchanged"))
+                for source in sources:
+                    analysis = Job.objects.get(pk=source["analysis"]["job_id"])
+                    if analysis.state != Job.State.SUCCEEDED or not (jobs.artifact_dir(analysis.id) / "preview.mp4").is_file():
+                        raise CommandError(f"Source analysis did not complete: {analysis.state} {analysis.error}")
+                self.stdout.write(self.style.SUCCESS(f"PASS: two-source job {identifier}, analyses completed, original hashes unchanged"))
                 return
             time.sleep(1)
         raise CommandError("Composition worker smoke timed out")

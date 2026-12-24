@@ -1,0 +1,232 @@
+"""M2 source intelligence. All time values refer to the immutable original.
+
+Preview-relative scene and frame timestamps are quantized to the analysis FPS.
+No external service receives media; Whisper runs locally in a bounded subprocess.
+"""
+import json
+import math
+import re
+import shutil
+import subprocess
+import sys
+
+from django.conf import settings
+from django.db import transaction
+
+from . import media
+from .models import AssetAnalysis, Job, SourceAsset
+
+
+class AnalysisError(ValueError):
+    pass
+
+
+def analysis_profile():
+    return {**settings.ANALYSIS, **{k: v for k, v in settings.PROCESSING.items() if k.startswith("preview_")},
+            "pipeline": 1}
+
+
+@transaction.atomic
+def queue_analysis(source_id, *, initial=False):
+    source = media._get(SourceAsset, source_id)
+    latest = source.analyses.order_by("-number").first()
+    if latest and (initial or latest.job.state in (Job.State.QUEUED, Job.State.RUNNING)):
+        return summary(latest)
+    version = AssetAnalysis.objects.create(source=source, number=latest.number+1 if latest else 1,
+                                           profile=analysis_profile())
+    job = Job.objects.create(kind="source_analysis", analysis=version)
+    from .jobs import process_job
+    transaction.on_commit(lambda: process_job(str(job.id)), robust=True)
+    return summary(version)
+
+
+def backfill_sources():
+    # Existing M1 imports must be prepared without requiring another upload.
+    # Each pending source receives exactly one initial version.
+    for source_id in SourceAsset.objects.filter(analyses__isnull=True).order_by("created_at").values_list("id", flat=True)[:20]:
+        queue_analysis(source_id, initial=True)
+
+
+def summary(row):
+    job = row.job
+    result = row.result if job.state == Job.State.SUCCEEDED else {}
+    return {"id": str(row.id), "source_id": str(row.source_id), "number": row.number,
+            "state": job.state, "job_id": str(job.id), "error": job.error,
+            "profile": row.profile, "created_at": row.created_at.isoformat(),
+            "transcript_count": len(result.get("transcript", {}).get("segments", [])),
+            "language": result.get("transcript", {}).get("language"),
+            "transcription_status": result.get("transcript", {}).get("status"),
+            "silence_count": len(result.get("silences", [])), "scene_count": len(result.get("scenes", [])),
+            "frames": result.get("frames", [])}
+
+
+def inspect(source_id):
+    source = media._get(SourceAsset, source_id)
+    return {"source": media.source_data(source), "versions": [summary(row) for row in
+            source.analyses.select_related("job").order_by("-number")[:20]]}
+
+
+def successful(analysis_id):
+    row = media._get(AssetAnalysis, analysis_id)
+    if row.job.state != Job.State.SUCCEEDED:
+        raise AnalysisError("Analysis has not completed")
+    return row
+
+
+def read_analysis(analysis_id, offset=0, limit=100):
+    if type(offset) is not int or type(limit) is not int or offset < 0 or not 1 <= limit <= 100:
+        raise AnalysisError("Use an offset >= 0 and a limit from 1 to 100")
+    row = successful(analysis_id)
+    result = row.result
+    transcript = result.get("transcript", {})
+    return {**summary(row), "metadata": result["metadata"], "silences": result["silences"][offset:offset+limit],
+            "scenes": result["scenes"][offset:offset+limit], "event_offset": offset,
+            "next_event_offset": offset+limit if offset+limit < max(len(result["silences"]), len(result["scenes"])) else None,
+            "preview": result["preview"], "transcript": {k: v for k, v in transcript.items() if k != "segments"}}
+
+
+def transcript_page(analysis_id, offset=0, limit=50):
+    if type(offset) is not int or type(limit) is not int or offset < 0 or not 1 <= limit <= 100:
+        raise AnalysisError("Use an offset >= 0 and a limit from 1 to 100")
+    row = successful(analysis_id)
+    transcript = row.result["transcript"]
+    segments = transcript["segments"]
+    return {"analysis_id": str(row.id), "language": transcript.get("language"), "status": transcript["status"],
+            "offset": offset, "total": len(segments), "segments": segments[offset:offset+limit],
+            "next_offset": offset+limit if offset+limit < len(segments) else None}
+
+
+def frame_path(analysis_id, index):
+    row = successful(analysis_id)
+    frames = row.result["frames"]
+    if type(index) is not int or not 0 <= index < len(frames):
+        raise AnalysisError("Unknown frame index; inspect the analysis for available timestamps")
+    from .jobs import artifact_dir
+    path = artifact_dir(row.job.id) / f"frame-{index:03d}.png"
+    if not path.is_file():
+        raise AnalysisError("Frame artifact missing")
+    return path
+
+
+def run_ffmpeg(args, timeout=300):
+    return subprocess.run(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "info", "-y", *args],
+                          check=True, timeout=timeout, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+
+
+def milliseconds(value, duration):
+    return max(0, min(duration, round(float(value) * 1000)))
+
+
+def silence_intervals(log, duration, minimum):
+    intervals = []
+    start = None
+    for kind, value in re.findall(r"silence_(start|end):\s*(-?[\d.]+)", log):
+        stamp = milliseconds(value, duration)
+        if kind == "start":
+            start = stamp
+        elif start is not None:
+            if stamp-start >= minimum:
+                intervals.append({"start_ms": start, "end_ms": stamp})
+            start = None
+    if start is not None and duration-start >= minimum:
+        intervals.append({"start_ms": start, "end_ms": duration})
+    return intervals
+
+
+def selected_frames(count, fps, scenes, maximum):
+    if count < 1:
+        raise AnalysisError("Preview contains no frames")
+    # Retain both endpoints and distribute samples across the source. Prefer
+    # scene-change frames when space remains; never exceed the configured bound.
+    uniform = min(count, max(2, maximum//2))
+    candidates = {round(i*(count-1)/max(1, uniform-1)) for i in range(uniform)}
+    for ms in scenes:
+        if len(candidates) >= maximum:
+            break
+        candidates.add(max(0, min(count-1, round(ms*fps/1000))))
+    if len(candidates) < min(count, maximum):
+        for i in range(min(count, maximum)):
+            candidates.add(round(i*(count-1)/max(1, min(count, maximum)-1)))
+            if len(candidates) >= maximum:
+                break
+    return sorted(candidates)
+
+
+def transcribe(audio, output, profile, duration):
+    cache = settings.DATA_DIR / "models"
+    cache.mkdir(parents=True, exist_ok=True, mode=0o700)
+    try:
+        subprocess.run([sys.executable, "-m", "fita.core.transcribe", str(audio), str(output), str(cache),
+                        profile["whisper_model"], str(profile["cpu_threads"]), str(duration)],
+                       check=True, timeout=profile["transcription_timeout"],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        result = json.loads(output.read_text(encoding="utf-8"))
+    except (OSError, subprocess.SubprocessError, ValueError):
+        raise AnalysisError("Local Whisper transcription failed (model unavailable, timeout or worker resource limit). Retry after checking worker and model access.") from None
+    return {"status": "completed", **result}
+
+
+def render_analysis(job):
+    from .jobs import artifact_dir
+    row = job.analysis
+    source = row.source
+    p = row.profile
+    original = media.source_path(source.id)
+    final = artifact_dir(job.id)
+    staging = final.with_name(final.name + ".tmp")
+    shutil.rmtree(staging, ignore_errors=True)
+    staging.mkdir(parents=True, mode=0o700)
+    try:
+        w, h, fps = p["preview_width"], p["preview_height"], p["preview_fps"]
+        if source.width > source.height and w < h:
+            w, h = h, w
+        timeout = max(90, min(1200, math.ceil(source.duration_ms/1000)*2))
+        preview = staging / "preview.mp4"
+        run_ffmpeg([*media.INPUT_OPTIONS, "-i", str(original), "-map", "0:V:0", "-map", "0:a:0?",
+                    "-vf", f"fps={fps},scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1",
+                    "-t", str(source.duration_ms/1000), "-c:v", "libx264", "-preset", "ultrafast",
+                    "-threads", "1", "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", str(preview)], timeout)
+        count_result = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-count_frames",
+                                       "-show_entries", "stream=nb_read_frames", "-of", "csv=p=0", str(preview)],
+                                      check=True, capture_output=True, timeout=timeout)
+        frame_count = int(count_result.stdout.strip())
+        scene_log = run_ffmpeg(["-i", str(preview), "-vf", f"select=gt(scene\\,{p['scene_threshold']}),showinfo",
+                                "-an", "-f", "null", "-"], timeout).stderr.decode(errors="replace")
+        scenes = sorted({milliseconds(x, source.duration_ms) for x in
+                  re.findall(r"pts_time:\s*([\d.]+)", scene_log) if milliseconds(x, source.duration_ms) > 0})
+        indices = selected_frames(frame_count, fps, scenes, p["max_frames"])
+        # Produce image artifacts with an exact preview frame index (not a guessed seek time).
+        select = "+".join(f"eq(n\\,{x})" for x in indices)
+        run_ffmpeg(["-i", str(preview), "-vf", f"select={select}", "-fps_mode", "vfr", "-an",
+                    "-threads", "1", "-start_number", "0", str(staging / "frame-%03d.png")], timeout)
+        frames = [{"index": i, "preview_frame": n, "timestamp_ms": min(source.duration_ms-1, round(n*1000/fps))}
+                  for i, n in enumerate(indices)]
+        if any(not (staging / f"frame-{i:03d}.png").is_file() for i in range(len(frames))):
+            raise AnalysisError("Frame extraction did not produce the expected images")
+        # Keep the original audio in the preview, and derive a temporary mono WAV only for analysis.
+        silences = []
+        transcript = {"status": "no_audio", "language": None, "segments": []}
+        if source.has_audio:
+            audio = staging / "audio.wav"
+            run_ffmpeg([*media.INPUT_OPTIONS, "-i", str(original), "-map", "0:a:0", "-vn",
+                        "-t", str(source.duration_ms/1000), "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(audio)], timeout)
+            silence_log = run_ffmpeg(["-i", str(audio), "-af",
+                                      f"silencedetect=noise={p['silence_db']}dB:d={p['silence_min_ms']/1000}",
+                                      "-f", "null", "-"], timeout).stderr.decode(errors="replace")
+            silences = silence_intervals(silence_log, source.duration_ms, p["silence_min_ms"])
+            if silences and silences[0]["start_ms"] == 0 and silences[0]["end_ms"] >= source.duration_ms-40:
+                transcript = {"status": "silent_audio", "language": None, "segments": []}
+            else:
+                output = staging / "transcript.json"
+                transcript = transcribe(audio, output, p, source.duration_ms)
+                output.unlink(missing_ok=True)
+            audio.unlink()
+        result = {"metadata": {k: getattr(source, k) for k in ("duration_ms", "width", "height", "has_audio", "size_bytes", "sha256", "mime_type")},
+                  "preview": {"width": w, "height": h, "fps": fps, "frames": frame_count},
+                  "silences": silences, "scenes": [{"timestamp_ms": x} for x in scenes],
+                  "frames": frames, "transcript": transcript}
+        shutil.rmtree(final, ignore_errors=True)
+        staging.replace(final)
+        AssetAnalysis.objects.filter(pk=row.id).update(result=result)
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)

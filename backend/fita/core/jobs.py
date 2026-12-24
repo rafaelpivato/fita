@@ -11,12 +11,15 @@ from .models import Job
 
 def serialize(job):
     return {"id": str(job.id), "kind": job.kind, "state": job.state,
+            "analysis_id": str(job.analysis_id) if job.analysis_id else None,
+            "source_id": str(job.analysis.source_id) if job.analysis_id else None,
+            "source_name": job.analysis.source.name if job.analysis_id else None,
             "rendition_id": str(job.rendition_id) if job.rendition_id else None,
             "rendition": {"edit_id": str(job.rendition.edit_id), "profile": job.rendition.profile} if job.rendition_id else None,
             "attempts": job.attempts, "error": job.error, "created_at":job.created_at.isoformat()}
 
 def list_jobs():
-    return [serialize(x) for x in Job.objects.select_related("rendition").order_by("-created_at")[:20]]
+    return [serialize(x) for x in Job.objects.select_related("rendition", "analysis__source").order_by("-created_at")[:20]]
 
 def create_job():
     job = Job.objects.create()
@@ -51,17 +54,22 @@ def process_job(identifier):
     if not updated:
         return
     try:
-        job = Job.objects.select_related("rendition__edit").get(pk=identifier)
+        job = Job.objects.select_related("rendition__edit", "analysis__source").get(pk=identifier)
         if job.kind == "composition_preview" and job.rendition_id:
             from .media import render_preview
             render_preview(job)
+        elif job.kind == "source_analysis" and job.analysis_id:
+            from .analysis import render_analysis
+            render_analysis(job)
         elif job.kind == "synthetic_smoke":
             run_demo(identifier)
         else:
             raise ValueError("Unsupported job kind")
-    except (OSError, subprocess.SubprocessError, ValueError):
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        from .analysis import AnalysisError
+        message = str(exc)[:200] if isinstance(exc, AnalysisError) else "FFmpeg processing failed; inspect worker health."
         Job.objects.filter(pk=identifier).update(state=Job.State.FAILED,
-            error="FFmpeg processing failed; inspect worker health.",updated_at=timezone.now())
+            error=message,updated_at=timezone.now())
         return
     Job.objects.filter(pk=identifier).update(state=Job.State.SUCCEEDED,error="",updated_at=timezone.now())
 
@@ -71,6 +79,8 @@ def models_f_attempts():
 
 @db_periodic_task(crontab(minute="*/1"))
 def reconcile_jobs():
+    from .analysis import backfill_sources
+    backfill_sources()
     now = timezone.now()
     stale = Job.objects.filter(state=Job.State.RUNNING,updated_at__lt=now-timedelta(minutes=3))
     stale.filter(attempts__gte=3).update(state=Job.State.FAILED,error="Interrupted repeatedly",updated_at=now)
