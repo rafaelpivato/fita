@@ -2,7 +2,8 @@ import React,{useEffect,useState} from "react";
 
 type Collection={id:string;name:string};
 type Project={id:string;collection_id:string;name:string};
-type Source={id:string;name:string;duration_ms:number;width:number;height:number;size_bytes:number;sha256:string;has_audio:boolean};
+type Analysis={id:string;number:number;state:string;job_id:string;error:string;transcript_count:number;language:string|null;transcription_status:string|null;silence_count:number;scene_count:number;frames:{index:number;timestamp_ms:number}[]};
+type Source={id:string;name:string;duration_ms:number;width:number;height:number;size_bytes:number;sha256:string;has_audio:boolean;analysis:Analysis|null};
 type Edit={id:string;number:number;duration_ms:number;segments:{source_id:string;start_ms:number;end_ms:number}[]};
 type Composition={id:string;name:string;latest_version:Edit|null};
 type Detail={project:Project;sources:Source[];compositions:Composition[]};
@@ -57,7 +58,7 @@ export function Workspace({csrf}:{csrf:string}){
    const data=new FormData();data.append("file",file);
    const item=await request<Source>("api/projects/"+projectId+"/sources",csrf,data);
    setFile(null);formElement.reset();setDetail(await request<Detail>("api/projects/"+projectId,csrf));
-   setNotice("Imported "+item.name+"; original preserved.");
+   setNotice("Imported "+item.name+"; original preserved. Analysis queued.");
  })}
  return <section className="workspace panel">
    <h2>Media workspace</h2>
@@ -72,7 +73,11 @@ export function Workspace({csrf}:{csrf:string}){
      <div className="id-line"><small>Project ID</small><code>{detail.project.id}</code></div>
      <form onSubmit={upload} className="upload"><label htmlFor="videoUpload">Upload an original video (one at a time)</label><input id="videoUpload" type="file" accept="video/*,.mp4,.mov,.mkv,.webm" onChange={e=>setFile(e.target.files?.[0]||null)} disabled={busy} required/><button disabled={busy||!file}>{busy?"Working…":"Import video"}</button></form>
      <h3>Source videos</h3>
-     {detail.sources.length===0?<p>No videos yet.</p>:detail.sources.map(s=><article key={s.id}><strong>{s.name}</strong><p className="source-meta">{duration(s.duration_ms)} · {s.width} × {s.height} · {(s.size_bytes/1048576).toFixed(2)} MiB · {s.has_audio?"Audio":"Silent"}</p><div className="id-line"><small>Source ID</small><code>{s.id}</code></div><a href={url("api/sources/"+s.id+"/original?download=1")}>Download original</a></article>)}
+     {detail.sources.length===0?<p>No videos yet.</p>:detail.sources.map(s=><article key={s.id}><strong>{s.name}</strong><p className="source-meta">{duration(s.duration_ms)} · {s.width} × {s.height} · {(s.size_bytes/1048576).toFixed(2)} MiB · {s.has_audio?"Audio":"Silent"}</p><div className="id-line"><small>Source ID</small><code>{s.id}</code></div><a href={url("api/sources/"+s.id+"/original?download=1")}>Download original</a>
+      <p className="source-meta" role="status">Analysis: <strong>{s.analysis?.state||"Waiting to queue"}</strong>{s.analysis&&" · v"+s.analysis.number}</p>
+      {s.analysis?.error&&<p role="alert" className="error">{s.analysis.error}</p>}
+      {s.analysis?.state==="succeeded"&&<><p className="source-meta">{s.analysis.transcription_status==="no_speech"?"No speech detected":s.analysis.transcription_status==="no_audio"?"No audio track":s.analysis.transcription_status==="silent_audio"?"Silent audio":s.analysis.transcript_count+" transcript segments"+(s.analysis.language?" ("+s.analysis.language+")":"")} · {s.analysis.silence_count} silences · {s.analysis.scene_count} scene changes · {s.analysis.frames.length} frames</p><video controls playsInline preload="metadata" src={url("api/jobs/"+s.analysis.job_id+"/preview.mp4")}/></>}
+     </article>)}
      <h3>Compositions</h3>
      <p>Create or revise a composition and queue its preview using the Fita MCP in ChatGPT. Completed previews appear under Processing jobs.</p>
      {detail.compositions.map(c=><article key={c.id}><strong>{c.name}</strong>{c.latest_version&&<><p className="source-meta">Version {c.latest_version.number} · {c.latest_version.segments.length} segments · {duration(c.latest_version.duration_ms)}</p><div className="id-line"><small>Edit ID</small><code>{c.latest_version.id}</code></div></>}</article>)}

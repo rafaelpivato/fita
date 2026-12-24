@@ -19,6 +19,7 @@ class Job(models.Model):
     state = models.CharField(max_length=16, choices=State.choices, default=State.QUEUED)
     kind = models.CharField(max_length=32, default="synthetic_smoke")
     rendition = models.OneToOneField("Rendition", on_delete=models.PROTECT, null=True, blank=True, related_name="job")
+    analysis = models.OneToOneField("AssetAnalysis", on_delete=models.PROTECT, null=True, blank=True, related_name="job")
     attempts = models.PositiveSmallIntegerField(default=0)
     error = models.CharField(max_length=200, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -103,3 +104,16 @@ class Rendition(models.Model):
     edit = models.ForeignKey(EditVersion, on_delete=models.PROTECT, related_name="renditions")
     profile = models.JSONField()
     created_at = models.DateTimeField(auto_now_add=True)
+
+
+class AssetAnalysis(models.Model):
+    """Immutable result for a source and processing profile; jobs own execution state."""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    source = models.ForeignKey(SourceAsset, on_delete=models.PROTECT, related_name="analyses")
+    number = models.PositiveIntegerField()
+    profile = models.JSONField()
+    result = models.JSONField(default=dict)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["source", "number"], name="unique_asset_analysis")]

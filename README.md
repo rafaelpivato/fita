@@ -112,9 +112,41 @@ hashes and the rendered preview.
 
 ### Limitations
 
-M1 is not a finished editor: analysis, arbitrary frame retrieval, effects, captions,
-music and final export are future milestones. A single worker processes bounded
+M1 is not a finished editor: M2 adds source analysis and representative frames; effects, captions,
+music and final export remain future milestones. A single worker processes bounded
 jobs and reconciles interrupted work; the private web authentication and MCP access are separate
 from the DevStack operator session. Runtime switching makes Fita temporarily
 unavailable without deleting its named volume. For security, never publish
 the private web setup route or include private media in CI.
+
+### M2 — Media Intelligence
+
+Every successful source upload now creates a durable, versioned analysis job.
+The worker also queues existing M1 sources without analysis automatically
+during reconciliation. Originals and previous compositions are unchanged.
+
+Each analysis generates a lightweight aspect-preserving preview, detects
+silences (FFmpeg, -35 dB / 300 ms) and visual scene changes (on the preview),
+and extracts up to 16 representative PNG frames. Frame timestamps are mapped
+to the original timeline at the preview frame rate. Source metadata and the
+analysis profile are recorded per version.
+
+Speech transcription uses **faster-whisper** locally on CPU with INT8 and the
+multilingual `tiny` model by default. The first speech-containing source may
+take longer while the model weights download from Hugging Face to the
+persistent `/data/models` cache. No source media or audio is sent to a model
+API. A missing model/network failure is surfaced as a failed job; retry
+after access is restored. Sources without audio or with entirely silent
+audio have an explicit transcription status instead of invented text.
+`FITA_WHISPER_MODEL` (tiny/base/small/medium), `FITA_WHISPER_THREADS` (default
+2), and `FITA_TRANSCRIPTION_TIMEOUT` (default 900 seconds) are optional
+configuration variables. Changing the settings does not alter older analysis
+versions; use the retry tool to create a new version.
+
+The web workspace displays each source's analysis status and its preview.
+Through MCP, call `inspect_source_analysis` with a source ID,
+`read_source_analysis` for scenes/silences/frames, `read_source_transcript`
+for paginated speech segments, and `get_source_frame` for an indexed PNG.
+`retry_source_analysis` creates a new version, preserving existing results.
+Poll `list_jobs` for completion. All media artifacts remain on the workstation;
+authenticated MCP access returns only requested analysis or frames.
