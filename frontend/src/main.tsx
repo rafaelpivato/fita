@@ -2,7 +2,7 @@ import React, {useEffect,useState} from "react";
 import {createRoot} from "react-dom/client";
 import "./style.css";
 
-type Session = { initialized:boolean; authenticated:boolean; csrf:string };
+type Session = { initialized:boolean; authenticated:boolean; username:string|null; csrf:string };
 type Job = {id:string;kind:string;state:string;attempts:number;error:string;created_at:string};
 type Status = {milestone:string;processing:Record<string,number>;jobs:Job[]};
 const url=(path:string)=>new URL(path,document.baseURI).href;
@@ -18,7 +18,9 @@ async function api<T>(path:string, csrf?:string, body?:object):Promise<T>{
 function App(){
  const [session,setSession]=useState<Session|null>(null);
  const [status,setStatus]=useState<Status|null>(null);
+ const [username,setUsername]=useState("");
  const [password,setPassword]=useState("");
+ const [confirmation,setConfirmation]=useState("");
  const [error,setError]=useState("");
  const [busy,setBusy]=useState(false);
  const refresh=()=>api<Session>("api/session").then(setSession).catch(e=>setError(e.message));
@@ -33,7 +35,7 @@ function App(){
  async function submit(e:React.FormEvent){
   e.preventDefault();if(!session)return;
   setBusy(true);setError("");
-  try{await api(session.initialized?"api/login":"api/setup",session.csrf,{password});setPassword("");await refresh()}catch(e){setError((e as Error).message)}finally{setBusy(false)}
+  try{await api(session.initialized?"api/login":"api/setup",session.csrf,{username,password,password_confirmation:confirmation});setPassword("");setConfirmation("");await refresh()}catch(e){setError((e as Error).message)}finally{setBusy(false)}
  }
  async function queue(){
   if(!session)return;setBusy(true);setError("");
@@ -48,8 +50,9 @@ function App(){
   {error&&<p role="alert" className="error">{error}</p>}
   {!session?<p>Connecting to Fita…</p>:!session.authenticated?<section className="login">
     <div className="eyebrow">Private workspace</div><h1>{session.initialized?"Welcome back.":"Set up Fita."}</h1>
-    <p>{session.initialized?"Unlock your audiovisual workspace.":"Choose a master password. This is the only account; you will also use it to authorize ChatGPT."}</p>
-    <form onSubmit={submit}><label htmlFor="password">Master password</label><input id="password" type="password" autoComplete={session.initialized?"current-password":"new-password"} minLength={session.initialized?1:12} maxLength={256} value={password} onChange={e=>setPassword(e.target.value)} required/>
+    <p>{session.initialized?"Unlock your audiovisual workspace.":"Create the first administrator account. Use the same account to authorize ChatGPT."}</p>
+    <form onSubmit={submit}><label htmlFor="username">Username</label><input id="username" autoComplete="username" maxLength={150} value={username} onChange={e=>setUsername(e.target.value)} required/><label htmlFor="password">Password</label><input id="password" type="password" autoComplete={session.initialized?"current-password":"new-password"} minLength={session.initialized?1:12} maxLength={256} value={password} onChange={e=>setPassword(e.target.value)} required/>
+    {!session.initialized&&<><label htmlFor="confirmation">Confirm password</label><input id="confirmation" type="password" autoComplete="new-password" minLength={12} maxLength={256} value={confirmation} onChange={e=>setConfirmation(e.target.value)} required/></>}
     <button disabled={busy}>{busy?"Please wait…":session.initialized?"Unlock":"Create workspace"}</button></form>
   </section>:<>
     <section className="hero"><div className="eyebrow">M0 · Foundation</div><h1>Studio overview</h1><p>Verify the local processing pipeline before importing real footage.</p><button disabled={busy} onClick={queue}>Run synthetic smoke test</button></section>

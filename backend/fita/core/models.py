@@ -1,10 +1,11 @@
 import uuid
+from django.conf import settings
 from django.db import models
 
-class Owner(models.Model):
-    # Singleton. There is deliberately no user table or registration flow.
-    id = models.PositiveSmallIntegerField(primary_key=True, default=1, editable=False)
-    password_hash = models.CharField(max_length=256)
+class LoginThrottle(models.Model):
+    # Rate limiting is shared by the web and MCP services. Credentials and
+    # account state belong exclusively to Django's standard user model.
+    user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, primary_key=True)
     failures = models.PositiveSmallIntegerField(default=0)
     locked_until = models.DateTimeField(null=True, blank=True)
 
@@ -32,12 +33,16 @@ class Authorization(models.Model):
     expires_at = models.DateTimeField()
 
 class Grant(models.Model):
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    auth_hash = models.CharField(max_length=64)
     code_hash = models.CharField(max_length=64, primary_key=True)
     challenge = models.CharField(max_length=128)
     resource = models.CharField(max_length=512)
     expires_at = models.DateTimeField()
 
 class Token(models.Model):
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    auth_hash = models.CharField(max_length=64)
     digest = models.CharField(max_length=64, primary_key=True)
     resource = models.CharField(max_length=512)
     kind = models.CharField(max_length=8)

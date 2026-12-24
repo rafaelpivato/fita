@@ -5,7 +5,7 @@ See [ROADMAP.md](ROADMAP.md) for the approved milestones.
 
 ## M0 — Connectivity & Foundation
 
-This initial vertical slice contains a private single-owner workspace, a separate
+This initial vertical slice contains a private shared workspace with Django accounts, a separate
 authenticated MCP server and a Huey worker. The smoke job creates a one-second
 silent synthetic video and PNG (no personal media or audio). M1 adds real imports
 and multi-source compositions. No paid AI API is used.
@@ -35,17 +35,25 @@ DevStack only when needed. The project route URLs will be:
 
 Both routes have no directly published container port. The public interface
 is MCP only; the web and its setup route are private. The first visit via the
-private route lets the owner set a strong master password (12+ characters).
-There is no default password or public setup API. Keep the private Tailscale
-ACL restricted to trusted devices. The password is hashed and never committed.
+private route lets you create the first Django administrator (username and
+password, with Django password validators). There is no default password or
+public registration/setup API. Keep the private Tailscale ACL restricted to
+trusted devices. Additional accounts can be created using Django management
+commands, for example `docker compose -f .devstack/compose.yaml exec web python manage.py createsuperuser`.
+All active accounts currently share the same workspace and tool permissions;
+per-user project access and an account management UI are not part of M0.
 
 To connect ChatGPT on the web: create a custom MCP plugin, use the public MCP
 URL without a trailing slash, choose OAuth, and authorize using the private
-workspace's master password. The OAuth browser goes to a dedicated Fita
+workspace's username and password. The OAuth browser goes to a dedicated Fita
 authorization form, not DevStack's dashboard. The server supports the known
 ChatGPT CIMD client and authorization-code S256 PKCE, bearer access tokens,
-refresh rotation and scoped metadata. Other OAuth clients are not supported
+refresh rotation and scoped metadata. Tokens are bound to the authorizing Django user and are rejected while the account is disabled or after its password changes. Other OAuth clients are not supported
 in M0. The plugin must be tested with the actual ChatGPT client.
+
+Upgrading the provisional M0 database preserves jobs and migrates an existing
+owner password to the Django username `owner`; previously issued MCP tokens
+and sessions require a fresh login/authorization.
 
 Try: "Check Fita status", "Queue a synthetic smoke job", "List jobs", and
 "Retrieve the first frame from the completed job". The job receipt is not a

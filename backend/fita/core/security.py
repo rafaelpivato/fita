@@ -5,10 +5,10 @@ import re
 import secrets
 import uuid
 from datetime import timedelta
-from django.contrib.auth.hashers import check_password, make_password
-from django.db import transaction, IntegrityError
+from django.contrib.auth import authenticate, get_user_model
+from django.db import transaction
 from django.utils import timezone
-from .models import Owner, Authorization, Grant, Token
+from .models import LoginThrottle, Authorization, Grant, Token
 
 CLIENT = "https://chatgpt.com/oauth/client.json"
 REDIRECT = "https://chatgpt.com/connector_platform_oauth_redirect"
@@ -20,38 +20,39 @@ def digest(value):
     return hashlib.sha256(value.encode()).hexdigest()
 
 def initialized():
-    return Owner.objects.filter(pk=1).exists()
+    return get_user_model().objects.exists()
 
-def setup(password):
-    if not isinstance(password, str) or not 12 <= len(password) <= 256:
-        return False
-    try:
-        Owner.objects.create(pk=1, password_hash=make_password(password))
-    except IntegrityError:
-        return False
-    return True
-
-def authenticate(password):
-    if not isinstance(password, str) or len(password) > 256:
-        return False
+def authenticate_user(username, password, request=None):
+    """Throttle known accounts, then delegate credential checks to Django."""
+    if (not isinstance(username, str) or not isinstance(password, str)
+            or not 1 <= len(username) <= 150 or not 1 <= len(password) <= 256):
+        return None
+    user_model = get_user_model()
+    username = user_model.normalize_username(username)
     with transaction.atomic():
-        owner = Owner.objects.filter(pk=1).first()
-        if not owner:
-            return False
+        account = user_model.objects.filter(username=username).first()
+        if account is None:
+            # ModelBackend performs its dummy hash for unknown accounts.
+            return authenticate(request, username=username, password=password)
+        throttle, _ = LoginThrottle.objects.get_or_create(user=account)
         now = timezone.now()
-        if owner.locked_until and owner.locked_until > now:
-            return False
-        good = check_password(password, owner.password_hash)
-        if good:
-            owner.failures = 0
-            owner.locked_until = None
+        if throttle.locked_until and throttle.locked_until > now:
+            return None
+        user = authenticate(request, username=username, password=password)
+        if user:
+            throttle.failures = 0
+            throttle.locked_until = None
         else:
-            owner.failures += 1
-            if owner.failures >= 5:
-                owner.failures = 0
-                owner.locked_until = now + timedelta(seconds=60)
-        owner.save(update_fields=["failures", "locked_until"])
-        return good
+            throttle.failures += 1
+            if throttle.failures >= 5:
+                throttle.failures = 0
+                throttle.locked_until = now + timedelta(seconds=60)
+        throttle.save(update_fields=["failures", "locked_until"])
+        return user
+
+def _active_credential(record):
+    return (record.user.is_active and
+            hmac.compare_digest(record.auth_hash, record.user.get_session_auth_hash()))
 
 def begin(challenge, resource, state):
     now = timezone.now()
@@ -67,8 +68,8 @@ def begin(challenge, resource, state):
             resource=resource, state=state, expires_at=now+timedelta(minutes=10))
     return req.id, browser
 
-def approve(identifier, browser, resource):
-    if not isinstance(identifier, str) or not isinstance(browser, str):
+def approve(identifier, browser, resource, user):
+    if not isinstance(identifier, str) or not isinstance(browser, str) or not user.is_active:
         return None
     with transaction.atomic():
         row = Authorization.objects.filter(pk=identifier, resource=resource, expires_at__gt=timezone.now()).first()
@@ -76,19 +77,22 @@ def approve(identifier, browser, resource):
             return None
         code = secrets.token_urlsafe(32)
         Grant.objects.create(code_hash=digest(code), challenge=row.challenge, resource=resource,
+                             user=user, auth_hash=user.get_session_auth_hash(),
                              expires_at=timezone.now()+timedelta(minutes=2))
         state = row.state
         row.delete()
     return code, state
 
-def _tokens(resource, family=None):
+def _tokens(resource, user, auth_hash, family=None):
     family = family or uuid.uuid4()
     now = timezone.now()
     access, refresh = secrets.token_urlsafe(48), secrets.token_urlsafe(48)
     Token.objects.bulk_create([
         Token(digest=digest(access), resource=resource, family=family, kind="access",
+              user=user, auth_hash=auth_hash,
               expires_at=now+timedelta(hours=1)),
         Token(digest=digest(refresh), resource=resource, family=family, kind="refresh",
+              user=user, auth_hash=auth_hash,
               expires_at=now+timedelta(days=30)),
     ])
     return {"access_token":access, "refresh_token":refresh, "token_type":"Bearer",
@@ -98,25 +102,28 @@ def exchange(code, verifier, resource):
     if not isinstance(code, str) or len(code) > 256 or not isinstance(verifier, str) or not VERIFIER.fullmatch(verifier):
         return None
     with transaction.atomic():
-        row = Grant.objects.filter(pk=digest(code), resource=resource, expires_at__gt=timezone.now()).first()
+        row = Grant.objects.select_related("user").filter(pk=digest(code), resource=resource, expires_at__gt=timezone.now()).first()
         challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
-        if not row or not hmac.compare_digest(row.challenge, challenge):
+        if not row or not _active_credential(row) or not hmac.compare_digest(row.challenge, challenge):
             return None
         row.delete()
-        return _tokens(resource)
+        return _tokens(resource, row.user, row.auth_hash)
 
 def rotate(refresh, resource):
     if not isinstance(refresh, str) or len(refresh) > 256:
         return None
     with transaction.atomic():
-        row = Token.objects.filter(pk=digest(refresh), kind="refresh", resource=resource,
+        row = Token.objects.select_related("user").filter(pk=digest(refresh), kind="refresh", resource=resource,
                                    expires_at__gt=timezone.now()).first()
-        if not row:
+        if not row or not _active_credential(row):
             return None
         family = row.family
         Token.objects.filter(family=family).delete()
-        return _tokens(resource, family)
+        return _tokens(resource, row.user, row.auth_hash, family)
 
 def valid(token, resource):
-    return bool(token and len(token) <= 256 and Token.objects.filter(
-        pk=digest(token), resource=resource, kind="access", expires_at__gt=timezone.now()).exists())
+    if not token or len(token) > 256:
+        return False
+    row = Token.objects.select_related("user").filter(
+        pk=digest(token), resource=resource, kind="access", expires_at__gt=timezone.now()).first()
+    return bool(row and _active_credential(row))

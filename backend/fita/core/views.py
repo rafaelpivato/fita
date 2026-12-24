@@ -1,6 +1,8 @@
 import json
 from django.conf import settings
-from django.db import connection
+from django.contrib.auth import login as django_login, logout as django_logout
+from django.contrib.auth.forms import UserCreationForm
+from django.db import connection, transaction
 from django.http import FileResponse, HttpResponse, JsonResponse, Http404
 from django.middleware.csrf import get_token
 from django.views.decorators.http import require_GET, require_POST
@@ -8,8 +10,8 @@ from django.views.decorators.csrf import ensure_csrf_cookie
 from . import security, jobs
 from .models import Job
 
-def _owner(request):
-    return request.session.get("owner") is True and security.initialized()
+def _authenticated(request):
+    return request.user.is_authenticated
 
 def _body(request):
     try:
@@ -32,31 +34,46 @@ def health(request):
 @require_GET
 @ensure_csrf_cookie
 def session(request):
-    return JsonResponse({"initialized":security.initialized(),"authenticated":_owner(request),
+    return JsonResponse({"initialized":security.initialized(),"authenticated":_authenticated(request),
+                        "username":request.user.get_username() if _authenticated(request) else None,
                         "csrf":get_token(request)})
 
 @require_POST
 def setup(request):
-    if not _private_view(request) or security.initialized():
+    if not _private_view(request):
         return JsonResponse({"error":"Setup unavailable"},status=409)
-    password = _body(request).get("password")
-    if not security.setup(password):
-        return JsonResponse({"error":"Use a password of 12–256 characters."},status=400)
-    request.session.cycle_key()
-    request.session["owner"] = True
+    payload = _body(request)
+    if any(not isinstance(payload.get(key), str) for key in ("username", "password", "password_confirmation")) or any(len(payload[key]) > 256 for key in ("password", "password_confirmation")):
+        return JsonResponse({"error":"Provide a username and matching passwords of up to 256 characters."},status=400)
+    with transaction.atomic():
+        if security.initialized():
+            return JsonResponse({"error":"Setup unavailable"},status=409)
+        form = UserCreationForm({
+            "username": payload.get("username"),
+            "password1": payload.get("password"),
+            "password2": payload.get("password_confirmation"),
+        })
+        if not form.is_valid():
+            return JsonResponse({"error":" ".join(str(error) for errors in form.errors.values() for error in errors)},status=400)
+        user = form.save(commit=False)
+        user.is_staff = True
+        user.is_superuser = True
+        user.save()
+    django_login(request, user, backend="django.contrib.auth.backends.ModelBackend")
     return JsonResponse({"authenticated":True})
 
 @require_POST
 def login(request):
-    if not security.authenticate(_body(request).get("password")):
-        return JsonResponse({"error":"Invalid password or temporarily locked."},status=403)
-    request.session.cycle_key()
-    request.session["owner"] = True
+    payload = _body(request)
+    user = security.authenticate_user(payload.get("username"), payload.get("password"), request)
+    if user is None:
+        return JsonResponse({"error":"Invalid credentials or temporarily locked."},status=403)
+    django_login(request, user)
     return JsonResponse({"authenticated":True})
 
 @require_POST
 def logout(request):
-    request.session.flush()
+    django_logout(request)
     return JsonResponse({"authenticated":False})
 
 def _not_auth():
@@ -64,19 +81,19 @@ def _not_auth():
 
 @require_GET
 def status(request):
-    if not _owner(request):
+    if not _authenticated(request):
         return _not_auth()
     return JsonResponse({"milestone":"M0","processing":settings.PROCESSING,"jobs":jobs.list_jobs()})
 
 @require_POST
 def queue(request):
-    if not _owner(request):
+    if not _authenticated(request):
         return _not_auth()
     return JsonResponse(jobs.create_job(),status=202)
 
 @require_GET
 def artifact(request, identifier, name):
-    if not _owner(request):
+    if not _authenticated(request):
         return _not_auth()
     if name not in ("preview.mp4","frame.png") or not Job.objects.filter(pk=identifier,state=Job.State.SUCCEEDED).exists():
         raise Http404

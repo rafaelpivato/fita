@@ -1,4 +1,4 @@
-"""Minimal single-owner OAuth + MCP endpoint. No arbitrary file/command access."""
+"""OAuth using Django accounts + MCP endpoint. No arbitrary file/command access."""
 import os
 import re
 from contextlib import asynccontextmanager
@@ -117,10 +117,11 @@ def consent(resource, identifier, error=""):
     destination=escape(resource+"/oauth/approve",quote=True)
     text=f'''<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
     <title>Fita · Authorize ChatGPT</title><style>body{{font:16px system-ui;max-width:420px;margin:8vh auto;padding:24px;color:#14201d;background:#f5f4ee}}input,button{{font:inherit;padding:12px;width:100%;box-sizing:border-box;margin:6px 0}}button{{background:#173c35;color:white;border:0;border-radius:8px}}p{{line-height:1.5}}</style>
-    <h1>Connect Fita to ChatGPT</h1><p>Grant access to Fita's MCP read and write tools. Authenticate with your Fita master password.</p>
+    <h1>Connect Fita to ChatGPT</h1><p>Grant access to Fita's MCP read and write tools. Authenticate with your Fita account.</p>
     <p role="alert">{escape(error)}</p><form method="post" action="{destination}">
     <input type="hidden" name="request_id" value="{escape(identifier,quote=True)}">
-    <label for="password">Master password</label><input id="password" type="password" name="password" autocomplete="current-password" required maxlength="256">
+    <label for="username">Username</label><input id="username" name="username" autocomplete="username" required maxlength="150">
+    <label for="password">Password</label><input id="password" type="password" name="password" autocomplete="current-password" required maxlength="256">
     <button type="submit">Authorize ChatGPT</button></form></html>'''
     response=no_cache(HTMLResponse(text,status_code=403 if error else 200))
     response.headers["Content-Security-Policy"]="default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https://chatgpt.com; frame-ancestors 'none'; base-uri 'none'"
@@ -135,7 +136,7 @@ async def authorize(request):
         or q.get("scope",security.SCOPE) not in ("",security.SCOPE) or len(q.get("state",""))>1024):
         return bad()
     if not await sync_to_async(security.initialized)():
-        return no_cache(HTMLResponse("<h1>Fita setup required</h1><p>Set the master password in the private Fita web interface before connecting ChatGPT.</p>",status_code=409))
+        return no_cache(HTMLResponse("<h1>Fita setup required</h1><p>Create the first account in the private Fita web interface before connecting ChatGPT.</p>",status_code=409))
     pending=await sync_to_async(security.begin)(q["code_challenge"],resource,q.get("state",""))
     if not pending:
         return bad("temporarily_unavailable",503)
@@ -177,9 +178,10 @@ async def approve(request):
           browser_hash=security.digest(browser),expires_at__gt=timezone.now()).exists())()
     if not pending:
         return bad("invalid_request")
-    if not await sync_to_async(security.authenticate)(form.get("password")):
-        return consent(resource,identifier,"Invalid password or temporarily locked. Try again.")
-    result=await sync_to_async(security.approve)(identifier,browser,resource)
+    user = await sync_to_async(security.authenticate_user)(form.get("username"),form.get("password"))
+    if user is None:
+        return consent(resource,identifier,"Invalid credentials or temporarily locked. Try again.")
+    result=await sync_to_async(security.approve)(identifier,browser,resource,user)
     if not result:
         return bad()
     code,state=result
