@@ -27,9 +27,9 @@ jobs:
             const fs = require('node:fs');
             const roadmap = fs.readFileSync('ROADMAP.md', 'utf8');
             const headings = [...roadmap.matchAll(/^## (M\d+ — .+)$/gm)];
-            if (headings.length !== 7 ||
+            if (headings.length !== 11 ||
                 headings.some((heading, index) => !heading[1].startsWith('M' + index + ' — '))) {
-              core.setFailed('Expected the seven approved milestones M0 through M6.');
+              core.setFailed('Expected the eleven approved milestones M0 through M10.');
               return;
             }
             const existing = await github.paginate(github.rest.issues.listMilestones, {

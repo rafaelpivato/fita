@@ -62,3 +62,36 @@ Native tracking: [GitHub milestones](https://github.com/rafaelpivato/fita/milest
 - Expose catalog search and approved import through authenticated web and MCP. Do not assign audio automatically to a project.
 
 **Acceptance:** a phone-first owner can preview and authorize a bundled track, then ChatGPT can find and reuse its music ID across projects. Imports are idempotent, auditable, offline and compatible with existing recipes.
+
+## M7 — Audiovisual Intelligence
+- Expand local source analysis with timestamped motion intensity, gesture/posture changes and facial-expression change candidates where practical. Distinguish camera movement from subject activity when possible; do not require person identification or emotion inference.
+- Rank bounded candidate moments for reaction inserts, fast movements and visual highlights. Provide timestamps, confidence/score and representative frames or short previews via MCP for agent-assisted review rather than assuming every detected movement is editorially useful.
+- Analyze authorized music locally for tempo and beat/onset candidates where reliable; expose timing via MCP and propose beat-aligned cuts without altering the original media.
+- Version and cache analyses, keep CPU/resource costs bounded, and retain manual review and fallback paths when analysis is uncertain.
+
+**Acceptance:** using several real source videos and an authorized track, ChatGPT can inspect, rank and select timestamped visual highlights, review candidate frames, and propose a montage with less random insert selection and optionally rhythm-aligned cuts. Processing remains local and originals immutable.
+
+## M8 — Audio Processing
+- Add configurable local noise reduction for original recordings, targeting stationary background noise with conservative defaults and per-segment or source overrides. Keep unprocessed originals and offer an off setting and preview.
+- Add speech loudness analysis and normalization across different recordings, optional compression and peak limiting without clipping or excessive pumping.
+- Add automatic music ducking based on speech activity or timing, with adjustable depth and attack/release, while preserving manual per-segment source gain, gain keyframes, and multiple independently placed music cues from M6.
+- Freeze audio processing settings in versioned recipes and use the same timing and mix behavior in preview and export.
+
+**Acceptance:** preview and export real or diagnostic multi-source compositions with audibly reduced background noise, consistent speech levels, and music that lowers during speech and recovers smoothly, without overwriting the original or corrupting synchronization.
+
+## M9 — Advanced Editorial Tools
+- Support immutable segment speed changes, slow motion, freeze frames and speed ramps with explicit, reliable source-to-output time mapping.
+- Add aspect-ratio and crop controls, including optional subject-aware reframing for portrait or landscape delivery, with manual override; no identity recognition required.
+- Expand caption styling, positioning, word emphasis and useful text animation/overlays with readable mobile defaults.
+- Add independent audio/video transitions and J/L cuts for natural speech over visual inserts; expand practical visual transitions and per-segment color/exposure, contrast, saturation, temperature and sharpness controls.
+- Keep the recipe, analysis, preview/export and MCP contracts explicit and deterministic. Validate sync, frame timing and backwards compatibility before the interface redesign.
+
+**Acceptance:** produce and revise a multi-source social-media edit with controlled framing, speed, speech-over-insert transitions, legible caption styling and basic visual correction through MCP, then preview/export it with correct timing.
+
+## M10 — Workspace & Editor Interface
+- Replace the single long scrolling workspace with distinct, navigable views for collections/projects, source/media library, music, analysis, jobs/settings and composition editing.
+- Build an editor workspace with a prominent player, composition/version selection, a practical visual timeline for ordered video segments and independently placed audio cues, and clear inspection/editing of relevant properties.
+- Support visual selection and review of source highlights, direct controls for the M7–M9 capabilities, and preview/export progress without losing the current editing context.
+- Prioritize a responsive phone/Chromebook-friendly layout, accessible labels and state indicators that do not rely solely on color. Preserve the MCP-first agent-assisted editing workflow, immutable originals and version history.
+
+**Acceptance:** Rafael can navigate and edit a real project from a phone or Chromebook without the monolithic page, review agent-generated edits, inspect/revise segment and audio cue timing, and play/export an exact version using a clear, responsive workspace.
