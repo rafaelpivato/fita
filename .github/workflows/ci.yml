@@ -2,7 +2,7 @@ name: Fita CI
 on:
   pull_request:
   push:
-    branches: [main, m2-media-intelligence]
+    branches: [main, m3-editorial-workflow]
 permissions:
   contents: read
 jobs:
@@ -15,7 +15,7 @@ jobs:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: backend/requirements-dev.txt
-      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-dejavu-core
       - run: pip install -r backend/requirements-dev.txt
       - run: python manage.py check && python manage.py makemigrations --check --dry-run && python manage.py test
         working-directory: backend
@@ -43,6 +43,6 @@ jobs:
       - run: docker compose -f .devstack/compose.yaml exec -T web python manage.py smoke_composition
       - run: |
           docker compose -f .devstack/compose.yaml restart
-          docker compose -f .devstack/compose.yaml exec -T web python manage.py shell -c 'from fita.core.models import Job; assert Job.objects.filter(state="succeeded",kind="synthetic_smoke").exists(); assert Job.objects.filter(state="succeeded",kind="composition_preview").exists(); assert Job.objects.filter(state="succeeded",kind="source_analysis").count() >= 2'
+          docker compose -f .devstack/compose.yaml exec -T web python manage.py shell -c 'from fita.core.models import Job; assert Job.objects.filter(state="succeeded",kind="synthetic_smoke").exists(); assert Job.objects.filter(state="succeeded",kind="composition_preview").exists(); assert Job.objects.filter(state="succeeded",kind="composition_export").exists(); assert Job.objects.filter(state="succeeded",kind="source_analysis").count() >= 2'
       - if: always()
         run: docker compose -f .devstack/compose.yaml logs --tail 80 && docker compose -f .devstack/compose.yaml down -v

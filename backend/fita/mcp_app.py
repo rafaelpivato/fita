@@ -16,9 +16,9 @@ from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.routing import Route, Mount
-from fita.core import jobs, security, media, analysis
-from typing_extensions import TypedDict
-from pydantic import StrictInt, StrictStr
+from fita.core import jobs, security, media, analysis, editorial
+from typing_extensions import TypedDict, NotRequired
+from pydantic import StrictInt, StrictStr, StrictFloat, StrictBool
 from fita.core.models import Job
 
 HOST = re.compile(r"^[a-z0-9](?:[a-z0-9.-]{0,251})\.ts\.net$")
@@ -28,7 +28,7 @@ CLIENT, REDIRECT = security.CLIENT, security.REDIRECT
 # access tokens before SDK transport processing. DevStack strips untrusted
 # forwarding headers and does not publish this container's port.
 mcp = FastMCP(
-    "Fita", instructions="Fita M2: inspect collections/projects, automatic source analysis, transcripts, scenes, silence intervals and timestamped frames; create and render immutable compositions. Upload original media through the private web UI. Synthetic smoke tools remain available. Never infer completion from a queue receipt.",
+    "Fita", instructions="Fita M3: inspect collections/projects, automatic source analysis, transcripts, scenes, silence intervals and timestamped frames; propose silence cuts and captions, create/revise immutable recipes with fades and centered zoom, preview and explicitly export. Upload original media through the private web UI. Synthetic smoke tools remain available. Never infer completion from a queue receipt.",
     streamable_http_path="/", stateless_http=True, json_response=True,
     transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
 )
@@ -36,7 +36,7 @@ mcp = FastMCP(
 @mcp.tool()
 async def fita_status() -> dict:
     """Check the current milestone, processing profile and recent worker jobs (read only)."""
-    return {"milestone":"M2","processing":settings.PROCESSING,"jobs":await sync_to_async(jobs.list_jobs)()}
+    return {"milestone":"M3","processing":settings.PROCESSING,"jobs":await sync_to_async(jobs.list_jobs)()}
 
 @mcp.tool()
 async def queue_smoke_job() -> dict:
@@ -61,10 +61,43 @@ async def get_demo_frame(job_id: str) -> Image:
     return Image(path=target,format="png")
 
 
+class Caption(TypedDict):
+    start_ms: StrictInt
+    end_ms: StrictInt
+    text: StrictStr
+
+
 class Segment(TypedDict):
     source_id: StrictStr
     start_ms: StrictInt
     end_ms: StrictInt
+    analysis_id: NotRequired[StrictStr]
+    fade_in_ms: NotRequired[StrictInt]
+    fade_out_ms: NotRequired[StrictInt]
+    zoom_start: NotRequired[StrictFloat]
+    zoom_end: NotRequired[StrictFloat]
+    captions: NotRequired[list[Caption]]
+
+
+@mcp.tool()
+async def suggest_editorial_edit(project_id: str, source_ids: list[StrictStr],
+                                 remove_silence: StrictBool = True, include_captions: StrictBool = True,
+                                 min_silence_ms: StrictInt = 500, keep_silence_ms: StrictInt = 150) -> dict:
+    """Propose ordered original-source cuts and transcript captions from completed analysis. Read only; review and pass segments to create/revise_composition."""
+    return await sync_to_async(editorial.suggest)(project_id, source_ids, remove_silence, include_captions,
+                                                 min_silence_ms, keep_silence_ms)
+
+
+@mcp.tool()
+async def export_composition(edit_id: str) -> dict:
+    """Explicitly queue final MP4 export of an exact immutable edit version, using the export profile. Poll jobs for completion."""
+    return await sync_to_async(media.queue_rendition)(edit_id, "export")
+
+
+@mcp.tool()
+async def list_edit_renditions(edit_id: str) -> list[dict]:
+    """List preview/export states and exact output-frame mappings for one version."""
+    return await sync_to_async(media.edit_renditions)(edit_id)
 
 
 @mcp.tool()
@@ -99,7 +132,7 @@ async def inspect_project(project_id: str) -> dict:
 
 @mcp.tool()
 async def create_composition(project_id: str, name: str, segments: list[Segment]) -> dict:
-    """Create an immutable version 1 from ordered source segments; start_ms inclusive, end_ms exclusive."""
+    """Create an immutable version 1 from ordered source segments; start_ms inclusive, end_ms exclusive. Optional fade_in_ms/fade_out_ms (to/from black and audio silence), zoom_start/zoom_end (1–2 centered), captions (plain text with original-source timestamps), and analysis_id."""
     return await sync_to_async(media.create_composition)(project_id, name, segments)
 
 

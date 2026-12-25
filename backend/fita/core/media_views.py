@@ -129,3 +129,13 @@ def original(request, identifier):
     except SourceAsset.DoesNotExist:
         raise Http404 from None
     return serve_media(request, media.source_path(source.id), source.mime_type, source.name)
+
+
+@require_POST
+def export_edit(request, identifier):
+    if not _authenticated(request):
+        return _not_auth()
+    try:
+        return JsonResponse(media.queue_rendition(identifier, "export"), status=202)
+    except media.MediaError as exc:
+        return _error(exc)

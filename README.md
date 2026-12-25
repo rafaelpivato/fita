@@ -112,8 +112,7 @@ hashes and the rendered preview.
 
 ### Limitations
 
-M1 is not a finished editor: M2 adds source analysis and representative frames; effects, captions,
-music and final export remain future milestones. A single worker processes bounded
+M3 supports source analysis, bounded editorial recipes, captions and final export. Music and advanced media management remain future milestones. A single worker processes bounded
 jobs and reconciles interrupted work; the private web authentication and MCP access are separate
 from the DevStack operator session. Runtime switching makes Fita temporarily
 unavailable without deleting its named volume. For security, never publish
@@ -150,3 +149,49 @@ for paginated speech segments, and `get_source_frame` for an indexed PNG.
 `retry_source_analysis` creates a new version, preserving existing results.
 Poll `list_jobs` for completion. All media artifacts remain on the workstation;
 authenticated MCP access returns only requested analysis or frames.
+
+
+### M3 — Editorial Workflow
+
+Use `suggest_editorial_edit(project_id, source_ids)` for a read-only proposal
+based on the latest completed analysis of each ordered source. Optional
+`remove_silence`, `include_captions`, `min_silence_ms` (500) and
+`keep_silence_ms` (150) control the proposal. Check the cuts against the
+transcript and scene/frame analysis; the proposal is not an automatic edit.
+Silence cuts keep a margin around speech; intervals shorter than a preview
+frame are not included. Captions that intersect a cut are clipped to the
+retained interval. A long or highly fragmented proposal may exceed existing
+composition bounds; select a shorter recipe rather than silently truncating.
+
+Pass the proposed segments to `create_composition` or `revise_composition`.
+The original required fields (`source_id`, `start_ms`, `end_ms`) are unchanged.
+Optional fields are:
+
+- `analysis_id`: completed analysis belonging to that source.
+- `fade_in_ms` and `fade_out_ms`: non-overlapping fades from/to black,
+  with corresponding audio fades when audio exists (not cross-dissolves).
+- `zoom_start`, `zoom_end`: centered linear zoom, 1–2; default 1, or hold
+  the starting zoom if the end is omitted.
+- `captions`: ordered non-overlapping plain-text objects with
+  `start_ms`, `end_ms` in **original source time**, and `text`.
+
+Example segment (replace the source ID):
+```json
+{"source_id":"SOURCE_UUID","start_ms":1000,"end_ms":4000,
+ "fade_in_ms":250,"fade_out_ms":250,"zoom_start":1,"zoom_end":1.2,
+ "captions":[{"start_ms":1200,"end_ms":3000,"text":"Example caption"}]}
+```
+
+Queue `render_composition(edit_id)` for preview, or explicitly call
+`export_composition(edit_id)` for a final MP4 using the configured export
+profile (default 360 × 640, 12 fps vs. 180 × 320, 8 fps preview). The private
+web UI provides the latest version's previews and an export/download action.
+`list_edit_renditions(edit_id)` returns job states and captured output
+profiles (including exact frame boundaries for cuts and captions). Each
+profile rounds segment lengths up to whole frames, and captions map to frame
+boundaries. At low frame rates, sub-frame captions can disappear and
+fade lengths are quantized. The worker checks the encoded frame count.
+Captions are burned in with a fixed style; their wording and timing can
+be corrected through a new version. Existing versions and original files
+are unchanged. No new audio is generated or added. Final exports preserve
+source audio when present; silent segments remain silent.
