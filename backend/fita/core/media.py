@@ -10,7 +10,7 @@ from pathlib import Path
 from django.conf import settings
 from django.db import transaction
 
-from . import editorial
+from . import editorial, music
 from .models import Collection, Project, SourceAsset, Composition, EditVersion, Rendition, Job
 
 
@@ -58,7 +58,7 @@ def source_data(row):
 
 def edit_data(row):
     return {"id": str(row.id), "composition_id": str(row.composition_id), "number": row.number,
-            "duration_ms": row.duration_ms, "segments": row.segments, "renditions": [{"id": j["id"], "kind": j["kind"], "state": j["state"], "error": j["error"]} for j in edit_renditions(row.id)]}
+            "duration_ms": row.duration_ms, "segments": row.segments, "audio": row.audio, "renditions": [{"id": j["id"], "kind": j["kind"], "state": j["state"], "error": j["error"]} for j in edit_renditions(row.id)]}
 
 
 def edit_renditions(edit_id):
@@ -195,21 +195,24 @@ def validate_segments(project_id, segments):
 
 
 @transaction.atomic
-def create_composition(project_id, name, segments):
+def create_composition(project_id, name, segments, audio=None):
     project = _get(Project, project_id)
     normalized, duration = validate_segments(project.id, segments)
+    audio_recipe = music.validate({} if audio is None else audio, duration)
     composition = Composition.objects.create(project=project, name=_name(name))
-    version = EditVersion.objects.create(composition=composition, number=1, segments=normalized, duration_ms=duration)
+    version = EditVersion.objects.create(composition=composition, number=1, segments=normalized, duration_ms=duration, audio=audio_recipe)
     return edit_data(version)
 
 
 @transaction.atomic
-def revise_composition(composition_id, segments):
+def revise_composition(composition_id, segments, audio=None):
     composition = _get(Composition, composition_id)
     normalized, duration = validate_segments(composition.project_id, segments)
-    number = composition.versions.order_by("-number").values_list("number", flat=True).first() or 0
+    latest = composition.versions.order_by("-number").first()
+    number = latest.number if latest else 0
+    audio_recipe = music.validate((latest.audio if latest else {}) if audio is None else audio, duration)
     version = EditVersion.objects.create(composition=composition, number=number + 1,
-                                         segments=normalized, duration_ms=duration)
+                                         segments=normalized, duration_ms=duration, audio=audio_recipe)
     return edit_data(version)
 
 
@@ -228,6 +231,8 @@ def queue_rendition(edit_id, mode="preview"):
         raise MediaError("Job queue is full; try again after current jobs finish")
     profile = {key: settings.PROCESSING[f"{mode}_{key}"] for key in ("width", "height", "fps")}
     profile.update(mode=mode, **editorial.plan(edit.segments, profile["fps"]))
+    if edit.audio:
+        profile["audio"] = music.plan(edit.audio, profile["output_frames"], profile["fps"])
     rendition = Rendition.objects.create(edit=edit, profile=profile)
     job = Job.objects.create(kind=f"composition_{mode}", rendition=rendition)
     from .jobs import process_job, serialize
@@ -288,14 +293,20 @@ def render_preview(job):
                 filters.append(f"anullsrc=r=48000:cl=stereo,atrim=duration={output_duration},asetpts=PTS-STARTPTS[a{i}]")
             labels.append(f"[a{i}]")
     captions = bool(profile.get("caption_timeline"))
-    video_label = "joinedv" if captions else "outv"
-    filters.append("".join(labels) + f"concat=n={len(segments)}:v=1:a={int(has_audio)}[{video_label}]" + ("[outa]" if has_audio else ""))
+    video_label = "joinedv"
+    audio_plan = profile.get("audio", {})
+    audio_label = "joined_audio" if audio_plan else "outa"
+    filters.append("".join(labels) + f"concat=n={len(segments)}:v=1:a={int(has_audio)}[{video_label}]" + (f"[{audio_label}]" if has_audio else ""))
+    final_audio = music.mix(args, filters, audio_plan, has_audio, len(segments))
+    # Re-anchor the joined video to the canonical output frame clock.
+    # Audio padding and concat timestamps must never shorten the last frame.
+    filters.append(f"[joinedv]settb=1/{fps},setpts=N" + ("[captionv]" if captions else "[outv]"))
     if captions:
-        filters.append("[joinedv]ass=filename=captions.ass[outv]")
+        filters.append("[captionv]ass=filename=captions.ass[outv]")
     args.extend(["-filter_complex", ";".join(filters), "-map", "[outv]", "-c:v", "libx264",
-                 "-threads", "1", "-preset", "veryfast", "-pix_fmt", "yuv420p"])
-    if has_audio:
-        args.extend(["-map", "[outa]", "-c:a", "aac", "-b:a", "96k"])
+                 "-threads", "1", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-r", str(fps), "-fps_mode", "cfr"])
+    if final_audio:
+        args.extend(["-map", f"[{final_audio}]", "-c:a", "aac", "-b:a", "96k"])
     else:
         args.append("-an")
     args.extend(["-movflags", "+faststart", str(temp)])
@@ -306,10 +317,18 @@ def render_preview(job):
         if not temp.is_file() or not temp.stat().st_size:
             raise MediaError("Empty rendition")
         actual = subprocess.run(["ffprobe", "-v", "error", *INPUT_OPTIONS, "-select_streams", "v:0",
-                                 "-show_entries", "stream=nb_frames", "-of", "csv=p=0", str(temp)],
+                                 "-show_entries", "stream=nb_frames,duration", "-of", "json", str(temp)],
                                 check=True, timeout=15, capture_output=True)
-        if int(actual.stdout.strip()) != profile["output_frames"]:
-            raise MediaError("Rendition frame count does not match the planned timeline")
+        video = json.loads(actual.stdout)["streams"][0]
+        if (int(video["nb_frames"]) != profile["output_frames"]
+                or abs(float(video["duration"]) - profile["output_frames"] / fps) > .01):
+            raise MediaError("Rendition duration or frame count does not match the planned timeline")
+        if audio_plan and final_audio:
+            audio = subprocess.run(["ffprobe", "-v", "error", *INPUT_OPTIONS, "-select_streams", "a:0",
+                                    "-show_entries", "stream=duration", "-of", "csv=p=0", str(temp)],
+                                   check=True, timeout=15, capture_output=True)
+            if abs(float(audio.stdout.strip()) - audio_plan["output_samples"] / music.SAMPLE_RATE) > .03:
+                raise MediaError("Rendered audio does not match the planned duration")
         temp.replace(target / f"{mode}.mp4")
     finally:
         temp.unlink(missing_ok=True)

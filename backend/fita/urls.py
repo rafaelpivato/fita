@@ -10,4 +10,6 @@ urlpatterns = [
     path("api/projects/<uuid:identifier>/sources", media_views.upload),
     path("api/sources/<uuid:identifier>/original", media_views.original),
     path("api/edits/<uuid:identifier>/export", media_views.export_edit),
+    path("api/music", media_views.music_library),
+    path("api/music/<uuid:identifier>/original", media_views.music_original),
 ]

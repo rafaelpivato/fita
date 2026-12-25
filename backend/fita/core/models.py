@@ -92,6 +92,7 @@ class EditVersion(models.Model):
     number = models.PositiveIntegerField()
     # Ordered, validated integer-millisecond intervals. No in-place edits.
     segments = models.JSONField()
+    audio = models.JSONField(default=dict, blank=True)
     duration_ms = models.PositiveBigIntegerField()
     created_at = models.DateTimeField(auto_now_add=True)
 
@@ -117,3 +118,14 @@ class AssetAnalysis(models.Model):
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=["source", "number"], name="unique_asset_analysis")]
+
+
+class MusicAsset(models.Model):
+    """An immutable audio-only original explicitly authorized by the owner on upload."""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    name = models.CharField(max_length=255)
+    size_bytes = models.PositiveBigIntegerField()
+    sha256 = models.CharField(max_length=64)
+    mime_type = models.CharField(max_length=64)
+    duration_ms = models.PositiveBigIntegerField()
+    created_at = models.DateTimeField(auto_now_add=True)

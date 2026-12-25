@@ -16,7 +16,7 @@ from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.routing import Route, Mount
-from fita.core import jobs, security, media, analysis, editorial
+from fita.core import jobs, security, media, analysis, editorial, music
 from typing_extensions import TypedDict, NotRequired
 from pydantic import StrictInt, StrictStr, StrictFloat, StrictBool
 from fita.core.models import Job
@@ -28,7 +28,7 @@ CLIENT, REDIRECT = security.CLIENT, security.REDIRECT
 # access tokens before SDK transport processing. DevStack strips untrusted
 # forwarding headers and does not publish this container's port.
 mcp = FastMCP(
-    "Fita", instructions="Fita M3: inspect collections/projects, automatic source analysis, transcripts, scenes, silence intervals and timestamped frames; propose silence cuts and captions, create/revise immutable recipes with fades and centered zoom, preview and explicitly export. Upload original media through the private web UI. Synthetic smoke tools remain available. Never infer completion from a queue receipt.",
+    "Fita", instructions="Fita M4: inspect collections/projects, automatic source analysis, transcripts, scenes, silence intervals and timestamped frames; propose silence cuts and captions, create/revise immutable recipes with fades and centered zoom, preview and explicitly export. List the authorized local music library and mix an optional background track with the original audio. Upload authorized audio only through the private web UI. Never fetch media from remote URLs. Upload original media through the private web UI. Synthetic smoke tools remain available. Never infer completion from a queue receipt.",
     streamable_http_path="/", stateless_http=True, json_response=True,
     transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
 )
@@ -36,7 +36,7 @@ mcp = FastMCP(
 @mcp.tool()
 async def fita_status() -> dict:
     """Check the current milestone, processing profile and recent worker jobs (read only)."""
-    return {"milestone":"M3","processing":settings.PROCESSING,"jobs":await sync_to_async(jobs.list_jobs)()}
+    return {"milestone":"M4","processing":settings.PROCESSING,"jobs":await sync_to_async(jobs.list_jobs)()}
 
 @mcp.tool()
 async def queue_smoke_job() -> dict:
@@ -130,16 +130,45 @@ async def inspect_project(project_id: str) -> dict:
     return await sync_to_async(media.project_detail)(project_id)
 
 
-@mcp.tool()
-async def create_composition(project_id: str, name: str, segments: list[Segment]) -> dict:
-    """Create an immutable version 1 from ordered source segments; start_ms inclusive, end_ms exclusive. Optional fade_in_ms/fade_out_ms (to/from black and audio silence), zoom_start/zoom_end (1–2 centered), captions (plain text with original-source timestamps), and analysis_id."""
-    return await sync_to_async(media.create_composition)(project_id, name, segments)
+class BackgroundTrack(TypedDict):
+    music_id: StrictStr
+    start_ms: NotRequired[StrictInt]
+    end_ms: NotRequired[StrictInt]
+    output_start_ms: NotRequired[StrictInt]
+    output_end_ms: NotRequired[StrictInt]
+    gain_db: NotRequired[StrictFloat]
+    fade_in_ms: NotRequired[StrictInt]
+    fade_out_ms: NotRequired[StrictInt]
+    loop: NotRequired[StrictBool]
+
+
+class AudioRecipe(TypedDict):
+    source_gain_db: NotRequired[StrictFloat]
+    background: NotRequired[BackgroundTrack]
 
 
 @mcp.tool()
-async def revise_composition(composition_id: str, segments: list[Segment]) -> dict:
-    """Create a new version of an existing composition without changing earlier versions."""
-    return await sync_to_async(media.revise_composition)(composition_id, segments)
+async def list_music_library() -> list[dict]:
+    """List explicitly authorized audio assets uploaded via the private Fita web interface. Read only. Never fetch missing music externally."""
+    return await sync_to_async(music.library)()
+
+
+@mcp.tool()
+async def inspect_music_asset(music_id: str) -> dict:
+    """Inspect one library asset's duration, format and original hash."""
+    return await sync_to_async(music.inspect)(music_id)
+
+
+@mcp.tool()
+async def create_composition(project_id: str, name: str, segments: list[Segment], audio: AudioRecipe | None = None) -> dict:
+    """Create an immutable version 1 from ordered source segments; start_ms inclusive, end_ms exclusive. Optional fade_in_ms/fade_out_ms (to/from black and audio silence), zoom_start/zoom_end (1–2 centered), captions (plain text with original-source timestamps), and analysis_id. Optional audio: source_gain_db (-60 to +12, default 0); background with authorized music_id, original start_ms/end_ms, edited output_start_ms/output_end_ms, gain_db (default -18), fades in ms, and loop (default false). Omit audio to keep the original sound."""
+    return await sync_to_async(media.create_composition)(project_id, name, segments, audio)
+
+
+@mcp.tool()
+async def revise_composition(composition_id: str, segments: list[Segment], audio: AudioRecipe | None = None) -> dict:
+    """Create a new immutable version. Omit audio to preserve the latest audio recipe; pass {} to remove the background and reset source gain. A supplied audio recipe replaces the previous one and is validated against the new duration."""
+    return await sync_to_async(media.revise_composition)(composition_id, segments, audio)
 
 
 @mcp.tool()
