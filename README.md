@@ -112,7 +112,7 @@ hashes and the rendered preview.
 
 ### Limitations
 
-M3 supports source analysis, bounded editorial recipes, captions and final export. Music and advanced media management remain future milestones. A single worker processes bounded
+M3 supports source analysis, bounded editorial recipes, captions and final export. M4 adds a local audio library and optional background mixing; advanced media management remains a future milestone. A single worker processes bounded
 jobs and reconciles interrupted work; the private web authentication and MCP access are separate
 from the DevStack operator session. Runtime switching makes Fita temporarily
 unavailable without deleting its named volume. For security, never publish
@@ -195,3 +195,51 @@ Captions are burned in with a fixed style; their wording and timing can
 be corrected through a new version. Existing versions and original files
 are unchanged. No new audio is generated or added. Final exports preserve
 source audio when present; silent segments remain silent.
+
+
+### M4 — Audio & Music
+
+The private web workspace has a shared **Music library**. Upload an audio-only
+file (MP3, WAV, M4A/AAC, FLAC, Ogg/Opus or supported Matroska/WebM audio) and
+explicitly confirm permission to use it. The original is stored immutably in
+`/data/music/<uuid>/original` with its hash and probed duration. It can be
+downloaded from the authenticated web UI. Existing media and edit versions are
+preserved by an additive database migration. No remote music downloads,
+music generation, automatic track selection or external model calls are used.
+
+Call `list_music_library()` or `inspect_music_asset(music_id)` via MCP to
+choose an uploaded asset. Pass an optional `audio` recipe to
+`create_composition` or `revise_composition`, alongside the M3 video segments:
+
+```json
+{"source_gain_db":0,
+ "background":{"music_id":"UPLOADED_AUDIO_UUID","start_ms":2000,"end_ms":8000,
+    "output_start_ms":0,"gain_db":-18,"fade_in_ms":300,"fade_out_ms":500,
+    "loop":true}}
+```
+
+- The source audio retains the M3 cuts, synchronization and segment fades.
+  `source_gain_db` and background `gain_db` independently accept -60 to +12 dB.
+  Defaults: source 0 dB, background -18 dB.
+- `start_ms` and `end_ms` refer to the original audio file (default full asset).
+  `output_start_ms` is the placement in edited-output time (default 0).
+  Optional `output_end_ms` stops the music at that edited-output timestamp.
+  Without it, the track is bounded by the actual frame-rounded rendition end.
+- Without looping, a short clip plays once and the remaining background is
+  silent. With looping, repeat only the selected interval until the requested
+  output end. Loops must be at least 100 ms. Fade in/out apply to the complete
+  audible placement, not to each repetition.
+- Each rendition stores the exact 48 kHz output-sample plan. The mixer preserves
+  source audio, adds the authorized track at the specified gain, limits peak
+  levels before AAC encoding, trims/pads to the video frame clock and validates
+  output duration. It does not automatically duck speech or crossfade loop seams.
+  Choose an appropriate track and gain for intelligibility.
+- An omitted audio recipe on revision preserves the previous settings; an
+  explicit empty object `{}` resets to source-only audio. A supplied recipe
+  replaces the previous one. Invalid timestamps, fades, gain or missing
+  assets are rejected before rendering.
+
+Review the preview in the project, revise the composition if necessary, then
+explicitly export the chosen version. CI uses silent audio fixtures (no
+generated or protected music); use your own uploaded authorized audio for real
+listening acceptance.

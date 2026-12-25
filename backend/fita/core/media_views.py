@@ -139,3 +139,33 @@ def export_edit(request, identifier):
         return JsonResponse(media.queue_rendition(identifier, "export"), status=202)
     except media.MediaError as exc:
         return _error(exc)
+
+
+@require_http_methods(["GET", "POST"])
+def music_library(request):
+    from . import music
+    if not _authenticated(request):
+        return _not_auth()
+    if request.method == "GET":
+        return JsonResponse({"music": music.library()})
+    try:
+        if int(request.META.get("CONTENT_LENGTH") or 0) > settings.MAX_UPLOAD_BYTES + 65536:
+            raise media.MediaError("Audio upload exceeds limit")
+        if len(request.FILES.getlist("file")) != 1 or len(request.FILES) != 1:
+            raise media.MediaError("Upload one audio file at a time")
+        return JsonResponse(music.import_audio(request.FILES["file"], request.POST.get("authorized") == "true"), status=201)
+    except (media.MediaError, ValueError) as exc:
+        return _error(exc)
+
+
+@require_http_methods(["GET", "HEAD"])
+def music_original(request, identifier):
+    from . import music
+    from .models import MusicAsset
+    if not _authenticated(request):
+        return _not_auth()
+    try:
+        asset = MusicAsset.objects.get(pk=identifier)
+    except MusicAsset.DoesNotExist:
+        raise Http404 from None
+    return serve_media(request, music.path(asset.id), asset.mime_type, asset.name)

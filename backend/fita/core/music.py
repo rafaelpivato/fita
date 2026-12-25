@@ -1,0 +1,204 @@
+"""Private, owner-authorized audio library and deterministic single-track mixing."""
+import hashlib
+import json
+import math
+import shutil
+import subprocess
+import uuid
+from pathlib import Path
+
+from django.conf import settings
+
+from .models import MusicAsset
+
+SAMPLE_RATE = 48000
+AUDIO_INPUT = ["-protocol_whitelist", "file,pipe", "-format_whitelist", "mp3,wav,mov,flac,ogg,matroska,webm,aac"]
+FORMATS = {"mp3": "audio/mpeg", "wav": "audio/wav", "mov": "audio/mp4",
+           "flac": "audio/flac", "ogg": "audio/ogg", "matroska": "audio/webm",
+           "aac": "audio/aac"}
+
+
+def path(identifier):
+    from .media import _uuid
+    return settings.DATA_DIR / "music" / str(_uuid(identifier)) / "original"
+
+
+def data(row):
+    return {"id": str(row.id), "name": row.name, "duration_ms": row.duration_ms,
+            "size_bytes": row.size_bytes, "sha256": row.sha256, "mime_type": row.mime_type,
+            "created_at": row.created_at.isoformat(), "authorized": True}
+
+
+def library():
+    return [data(row) for row in MusicAsset.objects.order_by("-created_at")[:100]]
+
+
+def inspect(identifier):
+    from .media import _get
+    return data(_get(MusicAsset, identifier))
+
+
+def probe(file):
+    from .media import MediaError
+    try:
+        result = subprocess.run(["ffprobe", "-v", "error", *AUDIO_INPUT,
+                                 "-show_format", "-show_streams", "-of", "json", str(file)],
+                                check=True, timeout=20, capture_output=True)
+        info = json.loads(result.stdout)
+        sound = [s for s in info["streams"] if s.get("codec_type") == "audio"]
+        if len(sound) != 1 or any(s.get("codec_type") == "video" and not s.get("disposition", {}).get("attached_pic")
+                                  for s in info["streams"]):
+            raise ValueError
+        stream = sound[0]
+        duration = math.floor(float(stream.get("duration") or info["format"]["duration"]) * 1000 + 1e-6)
+        if not 0 < duration <= settings.MAX_SOURCE_MS or not 1 <= int(stream["channels"]) <= 8:
+            raise ValueError
+        mime = next(FORMATS[k] for k in info["format"]["format_name"].split(",") if k in FORMATS)
+        return {"duration_ms": duration, "mime_type": mime}
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, StopIteration, OverflowError):
+        raise MediaError("Upload a supported audio-only file within the media duration limit") from None
+
+
+def import_audio(upload, authorized):
+    from .media import MediaError
+    if authorized is not True:
+        raise MediaError("Confirm that you have permission to use the uploaded audio")
+    if not upload or not 0 < upload.size <= settings.MAX_UPLOAD_BYTES:
+        raise MediaError("Audio upload exceeds the media size limit")
+    identifier = uuid.uuid4()
+    target = path(identifier)
+    target.parent.mkdir(parents=True, mode=0o700)
+    temp = target.with_name("upload.tmp")
+    digest = hashlib.sha256()
+    total = 0
+    try:
+        with temp.open("xb") as output:
+            for chunk in upload.chunks():
+                total += len(chunk)
+                if total > settings.MAX_UPLOAD_BYTES:
+                    raise MediaError("Audio upload exceeds the media size limit")
+                digest.update(chunk)
+                output.write(chunk)
+        if total != upload.size:
+            raise MediaError("Incomplete audio upload")
+        metadata = probe(temp)
+        name = Path(upload.name.replace("\\", "/")).name[:255] or "audio"
+        temp.replace(target)
+        row = MusicAsset.objects.create(id=identifier, name=name, size_bytes=total,
+                                        sha256=digest.hexdigest(), **metadata)
+    except Exception:
+        shutil.rmtree(target.parent, ignore_errors=True)
+        raise
+    return data(row)
+
+
+def validate(recipe, duration_ms):
+    """Validate absolute source and edited-output milliseconds; an empty recipe is legacy audio."""
+    from .media import MediaError, _get
+    if not isinstance(recipe, dict) or set(recipe) - {"source_gain_db", "background"}:
+        raise MediaError("Audio recipe accepts source_gain_db and background")
+    if not recipe:
+        return {}
+    result = {}
+
+    def gain(value, maximum):
+        if type(value) not in (int, float) or not -60 <= value <= maximum:
+            raise MediaError(f"Gain must be between -60 and {maximum} dB")
+        return float(value)
+
+    def ms(value, lo, hi, label):
+        if type(value) is not int or not lo <= value <= hi:
+            raise MediaError(f"{label} must be integer milliseconds in the allowed interval")
+        return value
+
+    if "source_gain_db" in recipe:
+        result["source_gain_db"] = gain(recipe["source_gain_db"], 12)
+    if "background" in recipe:
+        track = recipe["background"]
+        keys = {"music_id", "start_ms", "end_ms", "output_start_ms", "output_end_ms",
+                "gain_db", "fade_in_ms", "fade_out_ms", "loop"}
+        if not isinstance(track, dict) or "music_id" not in track or set(track) - keys:
+            raise MediaError("Background track requires music_id and valid track options")
+        asset = _get(MusicAsset, track["music_id"])
+        begin = ms(track.get("start_ms", 0), 0, asset.duration_ms - 1, "Music start")
+        end = ms(track.get("end_ms", asset.duration_ms), begin + 1, asset.duration_ms, "Music end")
+        start = ms(track.get("output_start_ms", 0), 0, duration_ms - 1, "Output start")
+        finish = ms(track.get("output_end_ms", duration_ms), start + 1, duration_ms, "Output end")
+        loop = track.get("loop", False)
+        if type(loop) is not bool:
+            raise MediaError("Loop must be boolean")
+        length = finish - start if loop else min(end - begin, finish - start)
+        # Refuse pathological tiny loops, even if requested by an agent.
+        if loop and end - begin < 100:
+            raise MediaError("Loop clip must be at least 100 ms")
+        fade_in = ms(track.get("fade_in_ms", 0), 0, length, "Music fade in")
+        fade_out = ms(track.get("fade_out_ms", 0), 0, length - fade_in, "Music fade out")
+        result["background"] = {"music_id": str(asset.id), "start_ms": begin, "end_ms": end,
+                                "output_start_ms": start, "gain_db": gain(track.get("gain_db", -18), 12),
+                                "fade_in_ms": fade_in, "fade_out_ms": fade_out, "loop": loop}
+        # Omitted end means the actual rendered video end, including frame rounding.
+        if "output_end_ms" in track:
+            result["background"]["output_end_ms"] = finish
+    return result
+
+
+def plan(recipe, frames, fps):
+    """Freeze the 48 kHz placement in output samples for this rendition."""
+    if not recipe:
+        return {}
+    total = (frames * SAMPLE_RATE + fps // 2) // fps
+    result = {"sample_rate": SAMPLE_RATE, "output_samples": total,
+              "source_gain_db": recipe.get("source_gain_db", 0)}
+    if "background" in recipe:
+        track = recipe["background"]
+        offset = track["output_start_ms"] * 48
+        # Integer arithmetic for explicit edited-output endpoints.
+        limit = track["output_end_ms"] * 48 if "output_end_ms" in track else total
+        clip = (track["end_ms"] - track["start_ms"]) * 48
+        playing = min(limit - offset, clip) if not track["loop"] else limit - offset
+        result["background"] = {**track, "output_start_sample": offset,
+                                "output_end_sample": offset + playing,
+                                "play_samples": playing, "clip_samples": clip}
+    return result
+
+
+def mix(args, filters, plan, source_audio, input_index):
+    """Append only validated numeric filters; return final audio label or None."""
+    if not plan:
+        return "outa" if source_audio else None
+    track = plan.get("background")
+    total = plan["output_samples"]
+    if not source_audio and not track:
+        return None
+    trim = f"apad=whole_len={total},atrim=end_sample={total},asetpts=N/SR/TB"
+    if source_audio:
+        filters.append(f"[joined_audio]{trim},volume={plan['source_gain_db']}dB[speech]")
+    if track:
+        # Decode only the needed original interval. Loop the selected clip,
+        # never the rest of the asset; memory is bounded by composition length.
+        playing = track["play_samples"]
+        clip = min(track["clip_samples"], playing)
+        args.extend([*AUDIO_INPUT, "-ss", f"{track['start_ms']/1000:.3f}", "-t", f"{clip/SAMPLE_RATE:.9f}",
+                     "-threads", "1", "-i", str(path(track["music_id"]))])
+        chain = (f"[{input_index}:a:0]aresample={SAMPLE_RATE}:async=1:first_pts=0,"
+                 f"aformat=sample_fmts=fltp:channel_layouts=stereo,"
+                 f"apad=whole_len={clip},atrim=end_sample={clip},asetpts=N/SR/TB")
+        if playing > clip:
+            chain += f",aloop=loop=-1:size={clip}:start=0"
+        chain += f",atrim=end_sample={playing},asetpts=N/SR/TB,volume={track['gain_db']}dB"
+        for kind, key in (("in", "fade_in_ms"), ("out", "fade_out_ms")):
+            count = track[key] * 48
+            if count:
+                start = 0 if kind == "in" else playing - count
+                chain += f",afade=t={kind}:ss={start}:ns={count}"
+        if track["output_start_sample"]:
+            chain += f",adelay={track['output_start_sample']}S:all=1"
+        filters.append(f"{chain},{trim}[background]")
+    if source_audio and track:
+        filters.append("[speech][background]amix=inputs=2:duration=longest:normalize=0:dropout_transition=0[mixed]")
+        label = "mixed"
+    else:
+        label = "speech" if source_audio else "background"
+    # Prevent clipping without automatic make-up gain or timing shift.
+    filters.append(f"[{label}]alimiter=limit=0.95:level=false:latency=true,{trim}[outa]")
+    return "outa"

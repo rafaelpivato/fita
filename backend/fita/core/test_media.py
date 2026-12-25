@@ -111,6 +111,7 @@ class MediaTests(TransactionTestCase):
                  "x-forwarded-proto":"https","x-forwarded-prefix":"/fita/mcp",
                  "authorization":"Bearer "+token,"accept":"application/json, text/event-stream"}
         segments=[{"source_id":x["id"],"start_ms":125,"end_ms":875} for x in (first, second)]
+        library_asset=self.upload_music(self.audio_fixture()).json()
         with TestClient(app,base_url="https://test.example.ts.net",headers=headers) as mcp:
             def rpc(method, params=None):
                 data={"jsonrpc":"2.0","id":1,"method":method}
@@ -120,7 +121,7 @@ class MediaTests(TransactionTestCase):
                 return response.json()["result"]
             rpc("initialize",{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}})
             tools=rpc("tools/list")["tools"]
-            for name in ("create_composition", "suggest_editorial_edit", "export_composition", "list_edit_renditions"):
+            for name in ("create_composition", "suggest_editorial_edit", "export_composition", "list_edit_renditions", "list_music_library", "inspect_music_asset"):
                 self.assertIn(name, [x["name"] for x in tools])
             def call(name, arguments):
                 result=rpc("tools/call",{"name":name,"arguments":arguments})
@@ -135,6 +136,11 @@ class MediaTests(TransactionTestCase):
             revised = call("revise_composition", {"composition_id": edit["composition_id"],
                 "segments": [dict(segments[0], fade_in_ms=125, zoom_start=1, zoom_end=1.2,
                                   captions=[{"start_ms": 250, "end_ms": 750, "text": "Review"}]), segments[1]]})
+            self.assertEqual(call("list_music_library", {})["result"][0]["id"],library_asset["id"])
+            self.assertEqual(call("inspect_music_asset", {"music_id":library_asset["id"]})["duration_ms"],500)
+            mixed=call("revise_composition", {"composition_id":edit["composition_id"],"segments":segments,
+                        "audio":{"source_gain_db":-2,"background":{"music_id":library_asset["id"],"gain_db":-20,"loop":True}}})
+            self.assertEqual(mixed["audio"]["background"]["gain_db"],-20)
             final = call("export_composition", {"edit_id": revised["id"]})
             self.assertEqual(final["kind"], "composition_export")
             self.assertEqual(call("list_edit_renditions", {"edit_id": revised["id"]})["result"][0]["id"], final["id"])
@@ -218,3 +224,105 @@ class MediaTests(TransactionTestCase):
         path = f'/api/edits/{revised["id"]}/export'
         self.assertEqual(Client().post(path, {}).status_code, 401)
         self.assertEqual(self.post(path, {}).status_code, 202)
+
+    def audio_fixture(self):
+        import wave
+        target = self.root / "silence.wav"
+        with wave.open(str(target), "wb") as out:
+            out.setparams((1, 2, 48000, 0, "NONE", "not compressed"))
+            out.writeframes(b"\x00" * 48000)  # 500 ms of silence, no generated sound or music.
+        return target.read_bytes()
+
+    def upload_music(self, content, authorized="true", name="authorized-silence.wav"):
+        return self.client.post("/api/music", {"file": SimpleUploadedFile(name, content), "authorized": authorized},
+                                HTTP_X_CSRFTOKEN=self.csrf)
+
+    def test_authorized_music_library_and_validation(self):
+        from . import music
+        from .models import MusicAsset
+        silence = self.audio_fixture()
+        self.assertEqual(Client().get("/api/music").status_code, 401)
+        self.assertEqual(Client().post("/api/music", {"file": SimpleUploadedFile("audio.wav", silence),
+                                                      "authorized": "true"}).status_code, 401)
+        self.assertEqual(self.client.post("/api/music", {"file": SimpleUploadedFile("audio.wav", silence),
+                                                          "authorized": "true"}).status_code, 403)
+        self.assertEqual(self.upload_music(silence, authorized="false").status_code, 400)
+        self.assertEqual(self.upload_music(b"not audio").status_code, 400)
+        self.assertEqual(self.upload_music(self.red, name="video.mp4").status_code, 400)
+        self.assertFalse(MusicAsset.objects.exists())
+        response = self.upload_music(silence)
+        self.assertEqual(response.status_code,201,response.content)
+        asset=response.json()
+        self.assertTrue(asset["authorized"])
+        self.assertEqual(asset["duration_ms"],500)
+        self.assertEqual(asset["sha256"],hashlib.sha256(silence).hexdigest())
+        self.assertEqual(music.path(asset["id"]).read_bytes(),silence)
+        self.assertEqual(self.client.get("/api/music").json()["music"][0]["id"],asset["id"])
+        link=f'/api/music/{asset["id"]}/original'
+        self.assertEqual(Client().get(link).status_code,401)
+        r=self.client.get(link+"?download=1",HTTP_RANGE="bytes=0-31")
+        self.assertEqual(r.status_code,206)
+        self.assertEqual(async_to_sync(content)(r),silence[:32])
+        self.assertTrue(r["Content-Disposition"].startswith("attachment;"))
+        track={"music_id":asset["id"],"start_ms":100,"end_ms":400,"output_start_ms":100}
+        for recipe in (
+            {"source_gain_db":float("nan")},{"source_gain_db":True},{"source_gain_db":13},
+            {"background":dict(track,music_id="bad")},{"background":dict(track,end_ms=501)},
+            {"background":dict(track,output_start_ms=1000)},{"background":dict(track,loop="true")},
+            {"background":dict(track,start_ms=350,loop=True)},{"background":dict(track,fade_in_ms=200,fade_out_ms=200)},
+            {"background":dict(track,gain_db=-61)},{"background":dict(track,url="https://example.invalid/music.mp3")}):
+            with self.assertRaises(media.MediaError):
+                music.validate(recipe,1000)
+
+    def test_mix_preview_export_version_and_audio_duration(self):
+        from . import music
+        silence = self.audio_fixture()
+        asset = self.upload_music(silence).json()
+        first, second = self.sources()
+        # The second source contains an actual AAC track of silence. No audible fixture is generated.
+        with_audio = self.root / "with-audio.mp4"
+        subprocess.run(["ffmpeg","-v","error","-y","-i",str(self.root/"blue.mp4"),
+                        "-f","lavfi","-i","anullsrc=r=48000:cl=stereo","-t","1",
+                        "-c:v","copy","-c:a","aac",str(with_audio)],check=True,timeout=10)
+        response=self.upload("with-audio.mp4",with_audio.read_bytes())
+        self.assertEqual(response.status_code,201,response.content)
+        second=response.json()
+        self.assertTrue(second["has_audio"])
+        segments=[{"source_id":s["id"],"start_ms":125,"end_ms":875} for s in (first,second)]
+        track={"music_id":asset["id"],"start_ms":100,"end_ms":400,"output_start_ms":125,
+               "gain_db":-18,"fade_in_ms":100,"fade_out_ms":100,"loop":True}
+        recipe={"source_gain_db":-3,"background":track}
+        v1=media.create_composition(self.project["id"],"Mix",segments,recipe)
+        self.assertEqual(v1["audio"]["background"],track)
+        v2=media.revise_composition(v1["composition_id"],segments)
+        self.assertEqual(v2["audio"],v1["audio"])
+        v3=media.revise_composition(v1["composition_id"],segments,{})
+        self.assertEqual(v3["audio"],{})
+        self.assertEqual(EditVersion.objects.get(pk=v1["id"]).audio,v1["audio"])
+        for edit,mode in ((v1,"preview"),(v2,"export")):
+            receipt=media.queue_rendition(edit["id"],mode)
+            plan=receipt["rendition"]["profile"]["audio"]
+            self.assertEqual(plan["output_samples"],72000)
+            self.assertEqual(plan["background"]["output_start_sample"],6000)
+            self.assertEqual(plan["background"]["play_samples"],66000)
+            self.assertEqual(plan["background"]["clip_samples"],14400)
+            jobs.process_job.call_local(receipt["id"])
+            job=Job.objects.get(pk=receipt["id"])
+            self.assertEqual(job.state,Job.State.SUCCEEDED,job.error)
+            path=jobs.artifact_dir(job.id)/(mode+".mp4")
+            meta=media.probe(path)
+            self.assertTrue(meta["has_audio"])
+            self.assertEqual(meta["duration_ms"],1500)
+            streams=json.loads(subprocess.check_output(["ffprobe","-v","error","-show_streams","-of","json",str(path)]))["streams"]
+            audio=next(s for s in streams if s["codec_type"]=="audio")
+            self.assertAlmostEqual(float(audio["duration"]),1.5,delta=.025)
+        # Non-looping bed must stop after its clip, even without a source audio stream.
+        short=media.create_composition(self.project["id"],"Single clip",[segments[0]],
+            {"background":dict(track,loop=False,fade_in_ms=0,fade_out_ms=0)})
+        receipt=media.queue_rendition(short["id"])
+        self.assertEqual(receipt["rendition"]["profile"]["audio"]["background"]["play_samples"],14400)
+        jobs.process_job.call_local(receipt["id"])
+        job=Job.objects.get(pk=receipt["id"])
+        self.assertEqual(job.state,Job.State.SUCCEEDED,job.error)
+        self.assertTrue(media.probe(jobs.artifact_dir(job.id)/"preview.mp4")["has_audio"])
+        self.assertEqual(music.path(asset["id"]).read_bytes(),silence)

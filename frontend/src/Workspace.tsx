@@ -1,4 +1,5 @@
 import React,{useEffect,useState} from "react";
+import {MusicLibrary,MusicAsset} from "./MusicLibrary";
 import {MediaPlayer} from "./MediaPlayer";
 
 type Collection={id:string;name:string};
@@ -6,7 +7,8 @@ type Project={id:string;collection_id:string;name:string};
 type Analysis={id:string;number:number;state:string;job_id:string;error:string;transcript_count:number;language:string|null;transcription_status:string|null;silence_count:number;scene_count:number;frames:{index:number;timestamp_ms:number}[]};
 type Source={id:string;name:string;duration_ms:number;width:number;height:number;size_bytes:number;sha256:string;has_audio:boolean;analysis:Analysis|null};
 type RenditionJob={id:string;kind:string;state:string;error:string};
-type Edit={renditions:RenditionJob[];id:string;number:number;duration_ms:number;segments:{source_id:string;start_ms:number;end_ms:number}[]};
+type Background={music_id:string;start_ms:number;end_ms:number;output_start_ms:number;output_end_ms?:number;gain_db:number;loop:boolean;fade_in_ms:number;fade_out_ms:number};
+type Edit={audio?:{source_gain_db?:number;background?:Background};renditions:RenditionJob[];id:string;number:number;duration_ms:number;segments:{source_id:string;start_ms:number;end_ms:number}[]};
 type Composition={id:string;name:string;latest_version:Edit|null};
 type Detail={project:Project;sources:Source[];compositions:Composition[]};
 
@@ -29,6 +31,7 @@ export function Workspace({csrf}:{csrf:string}){
  const [collectionId,setCollectionId]=useState("");
  const [projectId,setProjectId]=useState("");
  const [detail,setDetail]=useState<Detail|null>(null);
+ const [music,setMusic]=useState<MusicAsset[]>([]);
  const [collectionName,setCollectionName]=useState("");
  const [projectName,setProjectName]=useState("");
  const [file,setFile]=useState<File|null>(null);
@@ -62,7 +65,7 @@ export function Workspace({csrf}:{csrf:string}){
    setFile(null);formElement.reset();setDetail(await request<Detail>("api/projects/"+projectId,csrf));
    setNotice("Imported "+item.name+"; original preserved. Analysis queued.");
  })}
- return <section className="workspace panel">
+ return <><MusicLibrary csrf={csrf} onChange={setMusic}/><section className="workspace panel">
    <h2>Media workspace</h2>
    {error&&<p role="alert" className="error">{error}</p>}
    {notice&&<p role="status">{notice}</p>}
@@ -83,8 +86,10 @@ export function Workspace({csrf}:{csrf:string}){
      <h3>Compositions</h3>
      <p>Review the latest edit preview here. Revise with ChatGPT or export the exact version when ready.</p>
      {detail.compositions.map(c=><article key={c.id}><strong>{c.name}</strong>{c.latest_version&&<><p className="source-meta">Version {c.latest_version.number} · {c.latest_version.segments.length} segments · {duration(c.latest_version.duration_ms)}</p><div className="id-line"><small>Edit ID</small><code>{c.latest_version.id}</code></div>
+       <p className="source-meta">Source audio gain: {c.latest_version.audio?.source_gain_db??0} dB</p>
+       {c.latest_version.audio?.background?<p className="source-meta">Background: {music.find(a=>a.id===c.latest_version!.audio!.background!.music_id)?.name||c.latest_version.audio.background.music_id} · {c.latest_version.audio.background.gain_db} dB · {c.latest_version.audio.background.loop?"Loop":"Single clip"} · start at {duration(c.latest_version.audio.background.output_start_ms)} · fades {c.latest_version.audio.background.fade_in_ms}/{c.latest_version.audio.background.fade_out_ms} ms</p>:<p className="source-meta">No background track</p>}
        {c.latest_version.renditions.map(r=><div key={r.id}><p className="source-meta">{r.kind==="composition_export"?"Export":"Preview"} · {r.state}</p>{r.error&&<p className="error">{r.error}</p>}{r.state==="succeeded"&&<><MediaPlayer src={url("api/jobs/"+r.id+(r.kind==="composition_export"?"/export.mp4":"/preview.mp4"))} label={r.kind==="composition_export"?"Play final export":"Play preview"}/></>}</div>)}
        <button disabled={busy||c.latest_version.renditions.some(r=>r.kind==="composition_export"&&["queued","running"].includes(r.state))} onClick={()=>void action(async()=>{await request("api/edits/"+c.latest_version!.id+"/export",csrf,{});setDetail(await request<Detail>("api/projects/"+projectId,csrf));setNotice("Export queued.");})}>Export version {c.latest_version.number}</button></>}</article>)}
    </>}
- </section>
+ </section></>
 }
