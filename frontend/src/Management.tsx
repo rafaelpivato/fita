@@ -19,7 +19,8 @@ const bytes=(n:number)=>(n/1048576).toLocaleString(undefined,{maximumFractionDig
 export function ProcessingSettings({csrf,processing}:{csrf:string;processing:Profile}){
  const [draft,setDraft]=useState<Profile>(processing);
  const [dirty,setDirty]=useState(false),[busy,setBusy]=useState(false),[message,setMessage]=useState(""),[error,setError]=useState("");
- useEffect(()=>{if(!dirty)setDraft(processing)},[processing,dirty]);
+ const profileSignature=JSON.stringify(processing);
+ useEffect(()=>{if(!dirty)setDraft(processing)},[profileSignature]);
  async function save(reset=false){setBusy(true);setError("");setMessage("");try{
    const answer=await api<{processing:Profile}>(reset?"api/settings/reset":"api/settings",csrf,reset?{}:draft);
    setDraft(answer.processing);setDirty(false);setMessage(reset?"Defaults restored.":"Saved for future jobs.");

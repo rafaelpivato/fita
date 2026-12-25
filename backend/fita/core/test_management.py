@@ -3,7 +3,6 @@ import subprocess
 import sys
 import tempfile
 import threading
-import time
 from datetime import timedelta
 from pathlib import Path
 from unittest.mock import patch
@@ -118,8 +117,16 @@ class ManagementTests(TransactionTestCase):
         identifier=jobs.create_job()["id"]
         entered=threading.Event()
         errors=[]
+        # The shared in-memory SQLite test DB returns SQLITE_LOCKED rather
+        # than honoring busy_timeout for concurrent table access. Synchronize
+        # after the first heartbeat from the already-running child, not a
+        # racing SELECT while the worker is writing its initial checkpoint.
+        checkpoint = execution.checkpoint
+        def signal_checkpoint(stage=None, progress=None):
+            checkpoint(stage, progress)
+            if stage == "test" and progress is None:
+                entered.set()
         def slow(_identifier, _profile):
-            entered.set()
             execution.run([sys.executable,"-c","import time; time.sleep(30)"],timeout=35, progress=("test",5,90,None))
         def worker():
             close_old_connections()
@@ -129,17 +136,12 @@ class ManagementTests(TransactionTestCase):
                 errors.append(exc)
             finally:
                 close_old_connections()
-        with patch.object(jobs,"run_demo",side_effect=slow):
+        with patch.object(jobs,"run_demo",side_effect=slow), patch.object(execution,"checkpoint",side_effect=signal_checkpoint):
             thread=threading.Thread(target=worker)
             thread.start()
             try:
                 self.assertTrue(entered.wait(5))
-                # Wait for the process to actually start.
-                deadline=time.monotonic()+5
-                while jobs.get_job(identifier)["stage"]!="test" and time.monotonic()<deadline:
-                    time.sleep(.05)
                 self.assertEqual(jobs.get_job(identifier)["stage"],"test")
-                time.sleep(.3)
                 self.assertTrue(jobs.cancel(identifier)["cancel_requested"])
             finally:
                 thread.join(7)
