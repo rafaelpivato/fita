@@ -16,7 +16,7 @@ from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.routing import Route, Mount
-from fita.core import jobs, security, media, analysis, editorial, music, configuration, storage
+from fita.core import jobs, security, media, analysis, editorial, music, catalog, configuration, storage
 from typing_extensions import TypedDict, NotRequired
 from pydantic import StrictInt, StrictStr, StrictFloat, StrictBool
 from fita.core.models import Job
@@ -28,7 +28,7 @@ CLIENT, REDIRECT = security.CLIENT, security.REDIRECT
 # access tokens before SDK transport processing. DevStack strips untrusted
 # forwarding headers and does not publish this container's port.
 mcp = FastMCP(
-    "Fita", instructions="Fita M5: manage collections and projects, reuse source originals by reference, set analysis/preview/export profiles, inspect job progress, cancel/retry interrupted jobs and explicitly purge generated outputs; inspect storage. inspect collections/projects, automatic source analysis, transcripts, scenes, silence intervals and timestamped frames; propose silence cuts and captions, create/revise immutable recipes with fades and centered zoom, preview and explicitly export. List the authorized local music library and mix an optional background track with the original audio. Upload authorized audio only through the private web UI. Never fetch media from remote URLs. Upload original media through the private web UI. Synthetic smoke tools remain available. Never infer completion from a queue receipt.",
+    "Fita", instructions="Fita M6: manage collections and projects, reuse source originals by reference, set analysis/preview/export profiles, inspect job progress, cancel/retry interrupted jobs and explicitly purge generated outputs; inspect storage. inspect collections/projects, automatic source analysis, transcripts, scenes, silence intervals and timestamped frames; propose silence cuts and captions, create/revise immutable recipes with fades and centered zoom, preview and explicitly export. Search the bundled music catalog and local music library, inspect provenance, import a bundled track only after explicit owner approval, and mix an optional background track with the original audio. Upload authorized audio only through the private web UI. Never fetch media from remote URLs. Upload original media through the private web UI. Synthetic smoke tools remain available. Never infer completion from a queue receipt.",
     streamable_http_path="/", stateless_http=True, json_response=True,
     transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
 )
@@ -228,9 +228,21 @@ class AudioRecipe(TypedDict):
 
 
 @mcp.tool()
-async def list_music_library() -> list[dict]:
-    """List explicitly authorized audio assets uploaded via the private Fita web interface. Read only. Never fetch missing music externally."""
-    return await sync_to_async(music.library)()
+async def list_music_library(query: str = "", mood: str = "") -> list[dict]:
+    """Search owner-authorized reusable audio by name, mood, tags or provenance. Read only."""
+    return await sync_to_async(music.library)(query, mood)
+
+
+@mcp.tool()
+async def list_music_catalog(query: str = "", mood: str = "") -> list[dict]:
+    """Search prebundled original instrumental tracks, their provenance, permitted uses and imported IDs. Read only. Never fetch remote music."""
+    return await sync_to_async(catalog.listing)(query, mood)
+
+
+@mcp.tool()
+async def import_catalog_track(catalog_id: str, authorized: StrictBool) -> dict:
+    """Import the selected bundled track into the reusable library after explicit owner permission (authorized=true). Idempotent; no project assignment."""
+    return await sync_to_async(catalog.import_track)(catalog_id, authorized)
 
 
 @mcp.tool()

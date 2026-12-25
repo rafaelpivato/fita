@@ -55,3 +55,10 @@ Native tracking: [GitHub milestones](https://github.com/rafaelpivato/fita/milest
 
 **Acceptance:** the owner can organize/reuse media, configure rendering profiles, manage interrupted jobs and operate the library and exports reliably.
 
+## M6 — Music Catalog
+- Bundle a small catalog of original instrumental tracks (rhythmic, upbeat, calm, suspenseful, neutral), playable without external downloads or paid runtime API calls.
+- Show provenance and usage information before owner-approved import; preserve original bytes and reuse by catalog identity.
+- Search the catalog and library by name, mood, tags or metadata; track BPM where verified. Preserve existing uploaded tracks.
+- Expose catalog search and approved import through authenticated web and MCP. Do not assign audio automatically to a project.
+
+**Acceptance:** a phone-first owner can preview and authorize a bundled track, then ChatGPT can find and reuse its music ID across projects. Imports are idempotent, auditable, offline and compatible with existing recipes.

@@ -276,5 +276,35 @@ Completed source analysis is retained to preserve frame and transcript reference
 Originals, music assets, edit versions and job history are never deleted by this
 operation. Re-render an existing version to regenerate a cleared export or preview.
 
-The shared music library remains workspace-wide; a supplied music catalog is
-separate backlog work. No visual timeline or external media acquisition is added.
+The shared music library remains workspace-wide; the supplied catalog is introduced in M6. No visual timeline or external media acquisition is added.
+
+### M6 — Music Catalog
+
+The Music library now has a **Starter catalog** and **My library**. Five
+original instrumental beds generated with OpenAI Sound are bundled as compact
+MP3 files, with no paid API or external network access required at runtime.
+The catalog manifest records the hash and provenance of each version. The
+audio is trimmed and faded at its ending; it is not guaranteed to be a
+seamless loop. BPM is optional and omitted where not verified.
+
+Preview a track, review its usage and attribution information, then explicitly
+confirm permission to import it. Imported versions are stored as immutable
+audio originals in the existing shared library; importing the same catalog
+version again returns the same music ID without duplication. Nothing is
+automatically assigned to a project. Existing music assets remain available;
+their earlier owner authorization is retained even when detailed provenance was
+not supplied. Optional provenance, permission/license, permitted uses, source
+reference, mood, tags and BPM can be supplied on new uploads. Source references
+are metadata only; Fita never downloads them.
+
+Use `list_music_catalog(query="", mood="")` to discover bundled tracks and
+whether an asset already exists. After explicit owner approval, call
+`import_catalog_track(catalog_id, authorized=true)` to obtain the library
+music ID. Use `list_music_library(query="", mood="")` and
+`inspect_music_asset(music_id)` to find reusable audio and provenance.
+Use the resulting music ID with the existing immutable audio recipe.
+
+The catalog records that the audio was generated for Fita; users must review
+their intended use under applicable terms and rights. There is no guarantee
+of clearance for every specific use or of seamless looping. The MIT software
+license is not a representation about third-party rights in audio.

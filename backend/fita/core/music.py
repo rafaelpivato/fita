@@ -8,6 +8,7 @@ import uuid
 from pathlib import Path
 
 from django.conf import settings
+from django.db import IntegrityError
 
 from .models import MusicAsset
 
@@ -26,11 +27,23 @@ def path(identifier):
 def data(row):
     return {"id": str(row.id), "name": row.name, "duration_ms": row.duration_ms,
             "size_bytes": row.size_bytes, "sha256": row.sha256, "mime_type": row.mime_type,
-            "created_at": row.created_at.isoformat(), "authorized": True}
+            "created_at": row.created_at.isoformat(), "authorized": True,
+            "catalog_key": row.catalog_key, "metadata": row.metadata or {"origin": "owner_upload", "permissions": "Owner confirmed permission on upload; details not recorded."}}
 
 
-def library():
-    return [data(row) for row in MusicAsset.objects.order_by("-created_at")[:100]]
+def library(query="", mood=""):
+    from .catalog import matches
+    from .media import MediaError
+    if not isinstance(query, str) or len(query) > 200 or not isinstance(mood, str) or len(mood) > 80:
+        raise MediaError("Invalid search filter")
+    result = []
+    for row in MusicAsset.objects.order_by("-created_at").iterator(chunk_size=100):
+        item = data(row)
+        if matches(item, query, mood):
+            result.append(item)
+            if len(result) == 100:
+                break
+    return result
 
 
 def inspect(identifier):
@@ -59,10 +72,14 @@ def probe(file):
         raise MediaError("Upload a supported audio-only file within the media duration limit") from None
 
 
-def import_audio(upload, authorized):
+def import_audio(upload, authorized, metadata=None, catalog_key=None, expected_sha=None):
     from .media import MediaError
     if authorized is not True:
         raise MediaError("Confirm that you have permission to use the uploaded audio")
+    if catalog_key:
+        existing = MusicAsset.objects.filter(catalog_key=catalog_key).first()
+        if existing:
+            return data(existing)
     if not upload or not 0 < upload.size <= settings.MAX_UPLOAD_BYTES:
         raise MediaError("Audio upload exceeds the media size limit")
     identifier = uuid.uuid4()
@@ -81,11 +98,21 @@ def import_audio(upload, authorized):
                 output.write(chunk)
         if total != upload.size:
             raise MediaError("Incomplete audio upload")
-        metadata = probe(temp)
+        if expected_sha and digest.hexdigest() != expected_sha:
+            raise MediaError("Catalog asset checksum mismatch")
+        media_metadata = probe(temp)
         name = Path(upload.name.replace("\\", "/")).name[:255] or "audio"
         temp.replace(target)
         row = MusicAsset.objects.create(id=identifier, name=name, size_bytes=total,
-                                        sha256=digest.hexdigest(), **metadata)
+                                        sha256=digest.hexdigest(), catalog_key=catalog_key,
+                                        metadata=metadata or {}, **media_metadata)
+    except IntegrityError:
+        shutil.rmtree(target.parent, ignore_errors=True)
+        if catalog_key:
+            row = MusicAsset.objects.filter(catalog_key=catalog_key).first()
+            if row:
+                return data(row)
+        raise
     except Exception:
         shutil.rmtree(target.parent, ignore_errors=True)
         raise

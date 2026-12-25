@@ -121,7 +121,7 @@ class MediaTests(TransactionTestCase):
                 return response.json()["result"]
             rpc("initialize",{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}})
             tools=rpc("tools/list")["tools"]
-            for name in ("create_composition", "suggest_editorial_edit", "export_composition", "list_edit_renditions", "list_music_library", "inspect_music_asset"):
+            for name in ("create_composition", "suggest_editorial_edit", "export_composition", "list_edit_renditions", "list_music_library", "inspect_music_asset", "list_music_catalog", "import_catalog_track"):
                 self.assertIn(name, [x["name"] for x in tools])
             def call(name, arguments):
                 result=rpc("tools/call",{"name":name,"arguments":arguments})
@@ -138,6 +138,12 @@ class MediaTests(TransactionTestCase):
                                   captions=[{"start_ms": 250, "end_ms": 750, "text": "Review"}]), segments[1]]})
             self.assertEqual(call("list_music_library", {})["result"][0]["id"],library_asset["id"])
             self.assertEqual(call("inspect_music_asset", {"music_id":library_asset["id"]})["duration_ms"],500)
+            catalog_track=call("list_music_catalog", {"mood":"calm"})["result"][0]
+            denied=rpc("tools/call", {"name":"import_catalog_track", "arguments":{"catalog_id":catalog_track["id"],"authorized":False}})
+            self.assertTrue(denied["isError"])
+            bundled=call("import_catalog_track", {"catalog_id":catalog_track["id"],"authorized":True})
+            self.assertEqual(bundled["catalog_key"],catalog_track["id"])
+            self.assertEqual(call("import_catalog_track", {"catalog_id":catalog_track["id"],"authorized":True})["id"],bundled["id"])
             mixed=call("revise_composition", {"composition_id":edit["composition_id"],"segments":segments,
                         "audio":{"source_gain_db":-2,"background":{"music_id":library_asset["id"],"gain_db":-20,"loop":True}}})
             self.assertEqual(mixed["audio"]["background"]["gain_db"],-20)

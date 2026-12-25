@@ -1,5 +1,6 @@
 """Private authenticated M1 endpoints, including bounded asynchronous range reads."""
 import asyncio
+import json
 import re
 
 from django.conf import settings
@@ -143,17 +144,18 @@ def export_edit(request, identifier):
 
 @require_http_methods(["GET", "POST"])
 def music_library(request):
-    from . import music
+    from . import catalog, music
     if not _authenticated(request):
         return _not_auth()
-    if request.method == "GET":
-        return JsonResponse({"music": music.library()})
     try:
+        if request.method == "GET":
+            return JsonResponse({"music": music.library(request.GET.get("q", ""), request.GET.get("mood", ""))})
         if int(request.META.get("CONTENT_LENGTH") or 0) > settings.MAX_UPLOAD_BYTES + 65536:
             raise media.MediaError("Audio upload exceeds limit")
         if len(request.FILES.getlist("file")) != 1 or len(request.FILES) != 1:
             raise media.MediaError("Upload one audio file at a time")
-        return JsonResponse(music.import_audio(request.FILES["file"], request.POST.get("authorized") == "true"), status=201)
+        metadata = catalog.owner_metadata(json.loads(request.POST.get("metadata", "{}")))
+        return JsonResponse(music.import_audio(request.FILES["file"], request.POST.get("authorized") == "true", metadata), status=201)
     except (media.MediaError, ValueError) as exc:
         return _error(exc)
 
@@ -169,3 +171,36 @@ def music_original(request, identifier):
     except MusicAsset.DoesNotExist:
         raise Http404 from None
     return serve_media(request, music.path(asset.id), asset.mime_type, asset.name)
+
+@require_GET
+def music_catalog(request):
+    from . import catalog
+    if not _authenticated(request):
+        return _not_auth()
+    try:
+        return JsonResponse({"tracks": catalog.listing(request.GET.get("q", ""), request.GET.get("mood", ""))})
+    except media.MediaError as exc:
+        return _error(exc)
+
+
+@require_http_methods(["GET", "HEAD"])
+def catalog_preview(request, identifier):
+    from . import catalog
+    if not _authenticated(request):
+        return _not_auth()
+    try:
+        entry = catalog.find(identifier)
+    except media.MediaError:
+        raise Http404 from None
+    return serve_media(request, catalog.file_for(entry), "audio/mpeg")
+
+
+@require_POST
+def catalog_import(request, identifier):
+    from . import catalog
+    if not _authenticated(request):
+        return _not_auth()
+    try:
+        return JsonResponse(catalog.import_track(identifier, _body(request).get("authorized")), status=201)
+    except media.MediaError as exc:
+        return _error(exc)
