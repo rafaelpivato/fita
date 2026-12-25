@@ -2,7 +2,7 @@ name: Register roadmap milestones
 
 on:
   push:
-    branches: [main, m6-music-catalog]
+    branches: [main]
     paths:
       - ROADMAP.md
       - .github/workflows/roadmap.yml
