@@ -240,7 +240,7 @@ choose an uploaded asset. Pass an optional `audio` recipe to
   assets are rejected before rendering.
 
 Review the preview in the project, revise the composition if necessary, then
-explicitly export the chosen version. CI uses silent audio fixtures (no
+explicitly export the chosen version. CI uses silent audio and diagnostic test-tone fixtures (no
 generated or protected music); use your own uploaded authorized audio for real
 listening acceptance.
 
@@ -308,3 +308,19 @@ The catalog records that the audio was generated for Fita; users must review
 their intended use under applicable terms and rights. There is no guarantee
 of clearance for every specific use or of seamless looping. The MIT software
 license is not a representation about third-party rights in audio.
+
+
+### M6 — speech-aware mixing
+
+A segment may specify `source_gain_db` (-60 to +12 dB) to override the composition's
+default original-audio gain. Omitted values inherit the default. The single
+background track may specify `gain_keyframes`, up to 32 points with strictly
+increasing integer `time_ms` and `gain_db` (-60 to +12). Time is relative to
+the beginning of the background playback, **not** the original track or video;
+the first point must be at 0, and points must be within the playable interval.
+Gain is smoothly interpolated in dB, holds after the final point, and overrides
+fixed `gain_db`. Track fades, placement and looping still apply independently.
+For example, music under speech can start at -24 dB, ramp to -4 dB for a montage,
+and return to -24 dB before the ending speech. A single music input continues
+across source cuts. Both the edit recipe and rendition plan retain the settings.
+Existing recipes remain compatible. No automatic movement detection is required.

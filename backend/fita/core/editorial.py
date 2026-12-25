@@ -24,6 +24,9 @@ def validate_effects(segment, source):
             if type(value) not in (int, float) or not 1 <= value <= 2:
                 raise MediaError("Centered zoom must be between 1 and 2")
             result[key] = float(value)
+    if "source_gain_db" in segment:
+        from .music import validate_gain
+        result["source_gain_db"] = validate_gain(segment["source_gain_db"])
     if "analysis_id" in segment:
         row = _get(AssetAnalysis, segment["analysis_id"])
         if row.source_id != source.id or not Job.objects.filter(analysis=row, state=Job.State.SUCCEEDED).exists():

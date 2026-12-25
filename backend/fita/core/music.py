@@ -119,6 +119,13 @@ def import_audio(upload, authorized, metadata=None, catalog_key=None, expected_s
     return data(row)
 
 
+def validate_gain(value, maximum=12):
+    from .media import MediaError
+    if type(value) not in (int, float) or not -60 <= value <= maximum:
+        raise MediaError(f"Gain must be between -60 and {maximum} dB")
+    return float(value)
+
+
 def validate(recipe, duration_ms):
     """Validate absolute source and edited-output milliseconds; an empty recipe is legacy audio."""
     from .media import MediaError, _get
@@ -128,22 +135,17 @@ def validate(recipe, duration_ms):
         return {}
     result = {}
 
-    def gain(value, maximum):
-        if type(value) not in (int, float) or not -60 <= value <= maximum:
-            raise MediaError(f"Gain must be between -60 and {maximum} dB")
-        return float(value)
-
     def ms(value, lo, hi, label):
         if type(value) is not int or not lo <= value <= hi:
             raise MediaError(f"{label} must be integer milliseconds in the allowed interval")
         return value
 
     if "source_gain_db" in recipe:
-        result["source_gain_db"] = gain(recipe["source_gain_db"], 12)
+        result["source_gain_db"] = validate_gain(recipe["source_gain_db"])
     if "background" in recipe:
         track = recipe["background"]
         keys = {"music_id", "start_ms", "end_ms", "output_start_ms", "output_end_ms",
-                "gain_db", "fade_in_ms", "fade_out_ms", "loop"}
+                "gain_db", "gain_keyframes", "fade_in_ms", "fade_out_ms", "loop"}
         if not isinstance(track, dict) or "music_id" not in track or set(track) - keys:
             raise MediaError("Background track requires music_id and valid track options")
         asset = _get(MusicAsset, track["music_id"])
@@ -161,8 +163,25 @@ def validate(recipe, duration_ms):
         fade_in = ms(track.get("fade_in_ms", 0), 0, length, "Music fade in")
         fade_out = ms(track.get("fade_out_ms", 0), 0, length - fade_in, "Music fade out")
         result["background"] = {"music_id": str(asset.id), "start_ms": begin, "end_ms": end,
-                                "output_start_ms": start, "gain_db": gain(track.get("gain_db", -18), 12),
+                                "output_start_ms": start, "gain_db": validate_gain(track.get("gain_db", -18)),
                                 "fade_in_ms": fade_in, "fade_out_ms": fade_out, "loop": loop}
+        if "gain_keyframes" in track:
+            points = track["gain_keyframes"]
+            if not isinstance(points, list) or not 1 <= len(points) <= 32:
+                raise MediaError("Provide 1–32 background gain keyframes")
+            normalized = []
+            previous = -1
+            for point in points:
+                if not isinstance(point, dict) or set(point) != {"time_ms", "gain_db"}:
+                    raise MediaError("Gain keyframes require time_ms and gain_db")
+                time = ms(point["time_ms"], previous + 1, length, "Gain keyframe time")
+                if not normalized and time != 0:
+                    raise MediaError("The first gain keyframe must be at 0 ms")
+                normalized.append({"time_ms": time, "gain_db": validate_gain(point["gain_db"])})
+                previous = time
+            result["background"]["gain_keyframes"] = normalized
+            # Keyframes override constant gain; keep the initial gain useful in legacy clients.
+            result["background"]["gain_db"] = normalized[0]["gain_db"]
         # Omitted end means the actual rendered video end, including frame rounding.
         if "output_end_ms" in track:
             result["background"]["output_end_ms"] = finish
@@ -189,6 +208,19 @@ def plan(recipe, frames, fps):
     return result
 
 
+def envelope_filter(points):
+    """Interpolate in dB over the track's playback clock, before output delay."""
+    expression = str(points[-1]["gain_db"])
+    for left, right in reversed(list(zip(points, points[1:]))):
+        start = left["time_ms"] / 1000
+        end = right["time_ms"] / 1000
+        gain = left["gain_db"]
+        delta = right["gain_db"] - gain
+        expression = f"if(lt(t,{end:.3f}),{gain}+({delta})*(t-{start:.3f})/{end-start:.3f},{expression})"
+    # 10 ms blocks make ramps smooth and independent of decoder frame sizes.
+    return f"asetnsamples=n=480:p=0,volume='pow(10,({expression})/20)':eval=frame"
+
+
 def mix(args, filters, plan, source_audio, input_index):
     """Append only validated numeric filters; return final audio label or None."""
     if not plan:
@@ -199,7 +231,7 @@ def mix(args, filters, plan, source_audio, input_index):
         return None
     trim = f"apad=whole_len={total},atrim=end_sample={total},asetpts=N/SR/TB"
     if source_audio:
-        filters.append(f"[joined_audio]{trim},volume={plan['source_gain_db']}dB[speech]")
+        filters.append(f"[joined_audio]{trim}[speech]")
     if track:
         # Decode only the needed original interval. Loop the selected clip,
         # never the rest of the asset; memory is bounded by composition length.
@@ -212,7 +244,9 @@ def mix(args, filters, plan, source_audio, input_index):
                  f"apad=whole_len={clip},atrim=end_sample={clip},asetpts=N/SR/TB")
         if playing > clip:
             chain += f",aloop=loop=-1:size={clip}:start=0"
-        chain += f",atrim=end_sample={playing},asetpts=N/SR/TB,volume={track['gain_db']}dB"
+        chain += f",atrim=end_sample={playing},asetpts=N/SR/TB"
+        chain += "," + (envelope_filter(track["gain_keyframes"]) if "gain_keyframes" in track
+                        else f"volume={track['gain_db']}dB")
         for kind, key in (("in", "fade_in_ms"), ("out", "fade_out_ms")):
             count = track[key] * 48
             if count:
