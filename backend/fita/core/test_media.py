@@ -121,7 +121,7 @@ class MediaTests(TransactionTestCase):
                 return response.json()["result"]
             rpc("initialize",{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}})
             tools=rpc("tools/list")["tools"]
-            for name in ("create_composition", "suggest_editorial_edit", "export_composition", "list_edit_renditions", "list_music_library", "inspect_music_asset"):
+            for name in ("create_composition", "suggest_editorial_edit", "export_composition", "list_edit_renditions", "list_music_library", "inspect_music_asset", "list_music_catalog", "import_catalog_track"):
                 self.assertIn(name, [x["name"] for x in tools])
             def call(name, arguments):
                 result=rpc("tools/call",{"name":name,"arguments":arguments})
@@ -138,9 +138,22 @@ class MediaTests(TransactionTestCase):
                                   captions=[{"start_ms": 250, "end_ms": 750, "text": "Review"}]), segments[1]]})
             self.assertEqual(call("list_music_library", {})["result"][0]["id"],library_asset["id"])
             self.assertEqual(call("inspect_music_asset", {"music_id":library_asset["id"]})["duration_ms"],500)
-            mixed=call("revise_composition", {"composition_id":edit["composition_id"],"segments":segments,
-                        "audio":{"source_gain_db":-2,"background":{"music_id":library_asset["id"],"gain_db":-20,"loop":True}}})
+            catalog_track=call("list_music_catalog", {"mood":"calm"})["result"][0]
+            denied=rpc("tools/call", {"name":"import_catalog_track", "arguments":{"catalog_id":catalog_track["id"],"authorized":False}})
+            self.assertTrue(denied["isError"])
+            bundled=call("import_catalog_track", {"catalog_id":catalog_track["id"],"authorized":True})
+            self.assertEqual(bundled["catalog_key"],catalog_track["id"])
+            self.assertEqual(call("import_catalog_track", {"catalog_id":catalog_track["id"],"authorized":True})["id"],bundled["id"])
+            mixed=call("revise_composition", {"composition_id":edit["composition_id"],"segments":[dict(segments[0],source_gain_db=-60),segments[1]],
+                        "audio":{"source_gain_db":-2,"background":{"music_id":library_asset["id"],"gain_db":-20,"loop":True,
+                            "gain_keyframes":[{"time_ms":0,"gain_db":-20},{"time_ms":400,"gain_db":-4}]} }})
             self.assertEqual(mixed["audio"]["background"]["gain_db"],-20)
+            self.assertEqual(mixed["segments"][0]["source_gain_db"],-60)
+            self.assertEqual(mixed["audio"]["background"]["gain_keyframes"][1]["gain_db"],-4)
+            multi = call("revise_composition", {"composition_id": edit["composition_id"], "segments": segments,
+                "audio":{"backgrounds":[{"music_id":library_asset["id"],"output_start_ms":0,"output_end_ms":500},
+                                       {"music_id":bundled["id"],"output_start_ms":500,"output_end_ms":1250}]}})
+            self.assertEqual(len(multi["audio"]["backgrounds"]),2)
             final = call("export_composition", {"edit_id": revised["id"]})
             self.assertEqual(final["kind"], "composition_export")
             self.assertEqual(call("list_edit_renditions", {"edit_id": revised["id"]})["result"][0]["id"], final["id"])
@@ -326,3 +339,112 @@ class MediaTests(TransactionTestCase):
         self.assertEqual(job.state,Job.State.SUCCEEDED,job.error)
         self.assertTrue(media.probe(jobs.artifact_dir(job.id)/"preview.mp4")["has_audio"])
         self.assertEqual(music.path(asset["id"]).read_bytes(),silence)
+
+    def test_speech_mix_gain_keyframes_and_segment_overrides(self):
+        """Diagnostic tones only: verify amplitude by frequency in real preview and export."""
+        import math
+        import struct
+        import wave
+        from . import music
+
+        def tone(filename, frequency, seconds):
+            target = self.root / filename
+            with wave.open(str(target), "wb") as out:
+                out.setparams((1, 2, 48000, 0, "NONE", "not compressed"))
+                out.writeframes(b"".join(struct.pack("<h", round(7000 * math.sin(2 * math.pi * frequency * i / 48000)))
+                                          for i in range(48000 * seconds)))
+            return target
+
+        speech = tone("diagnostic-source.wav", 431, 1)
+        bed = tone("diagnostic-bed.wav", 997, 4)
+        track = self.upload_music(bed.read_bytes()).json()
+        video = self.root / "diagnostic-source.mp4"
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(self.root / "blue.mp4"),
+                        "-i", str(speech), "-t", "1", "-c:v", "copy", "-c:a", "aac", str(video)],
+                       check=True, timeout=15)
+        source = self.upload("diagnostic.mp4", video.read_bytes()).json()
+        seg = {"source_id": source["id"], "start_ms": 0, "end_ms": 1000}
+        segments = [dict(seg, source_gain_db=0), dict(seg, source_gain_db=-60), seg]
+        points = [{"time_ms": t, "gain_db": g} for t, g in
+                  [(0, -24), (800, -24), (1100, -4), (1800, -4), (2100, -24)]]
+        background = {"music_id": track["id"], "gain_keyframes": points}
+        for bad in ([], [{"time_ms": 1, "gain_db": -4}],
+                    [points[0], points[0]], [points[0], {"time_ms": 3001, "gain_db": 0}],
+                    [{"time_ms": 0, "gain_db": float("nan")}], [{"time_ms": 0, "gain_db": True}]):
+            with self.assertRaises(media.MediaError):
+                music.validate({"background": dict(background, gain_keyframes=bad)}, 3000)
+        for invalid in (True, -61, 12.1, float("nan")):
+            with self.assertRaises(media.MediaError):
+                media.create_composition(self.project["id"], "Invalid", [dict(seg, source_gain_db=invalid)])
+        edit = media.create_composition(self.project["id"], "Speech montage", segments,
+                                        {"source_gain_db": -6, "background": background})
+        self.assertEqual(edit["audio"]["background"]["gain_db"], -24)
+        self.assertEqual(edit["audio"]["background"]["gain_keyframes"], points)
+        for mode in ("preview", "export"):
+            receipt = media.queue_rendition(edit["id"], mode)
+            plan = receipt["rendition"]["profile"]
+            self.assertEqual(plan["timeline"][1]["source_gain_db"], -60)
+            self.assertEqual(plan["audio"]["background"]["gain_keyframes"], points)
+            jobs.process_job.call_local(receipt["id"])
+            job = Job.objects.get(pk=receipt["id"])
+            self.assertEqual(job.state, Job.State.SUCCEEDED, job.error)
+            path = jobs.artifact_dir(job.id) / (mode + ".mp4")
+            raw = subprocess.check_output(["ffmpeg", "-v", "error", "-i", str(path), "-map", "0:a:0",
+                                           "-ac", "1", "-ar", "48000", "-f", "s16le", "-"])
+            samples = struct.unpack("<" + "h" * (len(raw) // 2), raw)
+
+            def magnitude(freq, start, end):
+                window = samples[round(start * 48000):round(end * 48000)]
+                a = sum(v * math.sin(2 * math.pi * freq * i / 48000) for i, v in enumerate(window))
+                b = sum(v * math.cos(2 * math.pi * freq * i / 48000) for i, v in enumerate(window))
+                return math.hypot(a, b) / len(window)
+
+            spoken = [magnitude(431, t, t + .3) for t in (.3, 1.3, 2.3)]
+            bg = [magnitude(997, t, t + .3) for t in (.3, 1.3, 2.3)]
+            self.assertGreater(spoken[0], spoken[1] * 30)
+            self.assertGreater(spoken[2], spoken[1] * 15)
+            self.assertGreater(spoken[0], spoken[2] * 1.5)
+            self.assertGreater(bg[1], bg[0] * 6)
+            self.assertGreater(bg[1], bg[2] * 6)
+            self.assertAlmostEqual(bg[0], bg[2], delta=bg[0] * .30)
+        revised = media.revise_composition(edit["composition_id"], segments)
+        self.assertEqual(revised["audio"], edit["audio"])
+        self.assertEqual(EditVersion.objects.get(pk=edit["id"]).segments, edit["segments"])
+        # Two independent music cues, a clear transition, and a music-free speech outro.
+        second_bed = self.upload_music(tone("diagnostic-bed-B.wav", 1379, 4).read_bytes()).json()
+        cues = [{"music_id": track["id"], "start_ms": 0, "end_ms": 1000,
+                 "output_start_ms": 0, "output_end_ms": 1000, "gain_db": -10, "fade_out_ms": 100},
+                {"music_id": second_bed["id"], "start_ms": 200, "end_ms": 1200,
+                 "output_start_ms": 1000, "output_end_ms": 2000, "gain_db": 0, "fade_in_ms": 50,
+                 "fade_out_ms": 100}]
+        for bad in ([], cues[::-1], [cues[0], dict(cues[1], output_start_ms=900)],
+                    [dict(cues[0], output_end_ms=3001)], [{"music_id": track["id"]}], [cues[0]] * 9):
+            with self.assertRaises(media.MediaError):
+                music.validate({"backgrounds": bad}, 3000)
+        with self.assertRaises(media.MediaError):
+            music.validate({"background": background, "backgrounds": cues}, 3000)
+        multi = media.create_composition(self.project["id"], "Two music cues", segments,
+                                         {"source_gain_db": 0, "backgrounds": cues})
+        for mode in ("preview", "export"):
+            receipt = media.queue_rendition(multi["id"], mode)
+            plan = receipt["rendition"]["profile"]["audio"]
+            self.assertEqual(plan["output_samples"], 144000)
+            self.assertEqual([(c["output_start_sample"], c["output_end_sample"]) for c in plan["backgrounds"]],
+                             [(0, 48000), (48000, 96000)])
+            jobs.process_job.call_local(receipt["id"])
+            job = Job.objects.get(pk=receipt["id"])
+            self.assertEqual(job.state, Job.State.SUCCEEDED, job.error)
+            path = jobs.artifact_dir(job.id) / (mode + ".mp4")
+            raw = subprocess.check_output(["ffmpeg", "-v", "error", "-i", str(path), "-map", "0:a:0",
+                                           "-ac", "1", "-ar", "48000", "-f", "s16le", "-"])
+            samples = struct.unpack("<" + "h" * (len(raw) // 2), raw)
+            first = [magnitude(997, t, t + .3) for t in (.3, 1.3, 2.3)]
+            second = [magnitude(1379, t, t + .3) for t in (.3, 1.3, 2.3)]
+            voice = [magnitude(431, t, t + .3) for t in (.3, 1.3, 2.3)]
+            self.assertGreater(first[0], max(first[1:]) * 15)
+            self.assertGreater(second[1], max(second[0], second[2]) * 15)
+            self.assertGreater(second[1], first[0] * 2)
+            self.assertGreater(voice[0], voice[1] * 30)
+            self.assertGreater(voice[2], voice[1] * 30)
+            self.assertGreater(voice[2], max(first[2], second[2]) * 30)
+        self.assertEqual(media.revise_composition(multi["composition_id"], segments)["audio"], multi["audio"])

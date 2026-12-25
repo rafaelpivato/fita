@@ -20,5 +20,8 @@ urlpatterns = [
     path("api/sources/<uuid:identifier>/original", media_views.original),
     path("api/edits/<uuid:identifier>/export", media_views.export_edit),
     path("api/music", media_views.music_library),
+    path("api/music/catalog", media_views.music_catalog),
+    path("api/music/catalog/<slug:identifier>/preview", media_views.catalog_preview),
+    path("api/music/catalog/<slug:identifier>/import", media_views.catalog_import),
     path("api/music/<uuid:identifier>/original", media_views.music_original),
 ]

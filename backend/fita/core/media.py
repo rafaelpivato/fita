@@ -213,7 +213,7 @@ def validate_segments(project_id, segments):
     duration = 0
     preview_fps = configuration.processing()["preview_fps"]
     for segment in segments:
-        if not isinstance(segment, dict) or not {"source_id", "start_ms", "end_ms"} <= set(segment) or set(segment) - {"source_id", "start_ms", "end_ms", "fade_in_ms", "fade_out_ms", "zoom_start", "zoom_end", "captions", "analysis_id"}:
+        if not isinstance(segment, dict) or not {"source_id", "start_ms", "end_ms"} <= set(segment) or set(segment) - {"source_id", "start_ms", "end_ms", "fade_in_ms", "fade_out_ms", "zoom_start", "zoom_end", "captions", "analysis_id", "source_gain_db"}:
             raise MediaError("Each segment requires source_id, start_ms and end_ms")
         source = _get(SourceAsset, segment["source_id"])
         begin, end = segment["start_ms"], segment["end_ms"]
@@ -271,8 +271,8 @@ def queue_rendition(edit_id, mode="preview"):
     processing = configuration.processing()
     profile = {key: processing[f"{mode}_{key}"] for key in ("width", "height", "fps")}
     profile.update(mode=mode, **editorial.plan(edit.segments, profile["fps"]))
-    if edit.audio:
-        profile["audio"] = music.plan(edit.audio, profile["output_frames"], profile["fps"])
+    if edit.audio or any("source_gain_db" in segment for segment in edit.segments):
+        profile["audio"] = music.plan(edit.audio or {"source_gain_db": 0}, profile["output_frames"], profile["fps"])
     rendition = Rendition.objects.create(edit=edit, profile=profile)
     job = Job.objects.create(kind=f"composition_{mode}", rendition=rendition)
     from .jobs import process_job, serialize
@@ -289,6 +289,7 @@ def render_preview(job):
     segments = profile["timeline"]
     sources = [_get(SourceAsset, s["source_id"]) for s in segments]
     has_audio = any(source.has_audio for source in sources)
+    audio_plan = profile.get("audio", {})
     target = artifact_dir(job.id)
     target.mkdir(parents=True, exist_ok=True, mode=0o700)
     mode = "export" if job.kind == "composition_export" else "preview"
@@ -326,6 +327,9 @@ def render_preview(job):
         labels.append(f"[v{i}]")
         if has_audio:
             if source.has_audio:
+                gain = segment.get("source_gain_db", audio_plan.get("source_gain_db", 0))
+                if gain:
+                    audio_effects += f",volume={gain}dB"
                 filters.append(f"[{i}:a:0]atrim=duration={duration},"
                                f"aresample=48000:async=1:first_pts=0,aformat=sample_fmts=fltp:channel_layouts=stereo,"
                                f"apad=whole_dur={output_duration},atrim=duration={output_duration}{audio_effects}[a{i}]")
@@ -334,7 +338,6 @@ def render_preview(job):
             labels.append(f"[a{i}]")
     captions = bool(profile.get("caption_timeline"))
     video_label = "joinedv"
-    audio_plan = profile.get("audio", {})
     audio_label = "joined_audio" if audio_plan else "outa"
     filters.append("".join(labels) + f"concat=n={len(segments)}:v=1:a={int(has_audio)}[{video_label}]" + (f"[{audio_label}]" if has_audio else ""))
     final_audio = music.mix(args, filters, audio_plan, has_audio, len(segments))

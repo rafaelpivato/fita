@@ -240,7 +240,7 @@ choose an uploaded asset. Pass an optional `audio` recipe to
   assets are rejected before rendering.
 
 Review the preview in the project, revise the composition if necessary, then
-explicitly export the chosen version. CI uses silent audio fixtures (no
+explicitly export the chosen version. CI uses silent audio and diagnostic test-tone fixtures (no
 generated or protected music); use your own uploaded authorized audio for real
 listening acceptance.
 
@@ -276,5 +276,63 @@ Completed source analysis is retained to preserve frame and transcript reference
 Originals, music assets, edit versions and job history are never deleted by this
 operation. Re-render an existing version to regenerate a cleared export or preview.
 
-The shared music library remains workspace-wide; a supplied music catalog is
-separate backlog work. No visual timeline or external media acquisition is added.
+The shared music library remains workspace-wide; the supplied catalog is introduced in M6. No visual timeline or external media acquisition is added.
+
+### M6 — Music Catalog
+
+The Music library now has a **Starter catalog** and **My library**. Five
+original instrumental beds generated with OpenAI Sound are bundled as compact
+MP3 files, with no paid API or external network access required at runtime.
+The catalog manifest records the hash and provenance of each version. The
+audio is trimmed and faded at its ending; it is not guaranteed to be a
+seamless loop. BPM is optional and omitted where not verified.
+
+Preview a track, review its usage and attribution information, then explicitly
+confirm permission to import it. Imported versions are stored as immutable
+audio originals in the existing shared library; importing the same catalog
+version again returns the same music ID without duplication. Nothing is
+automatically assigned to a project. Existing music assets remain available;
+their earlier owner authorization is retained even when detailed provenance was
+not supplied. Optional provenance, permission/license, permitted uses, source
+reference, mood, tags and BPM can be supplied on new uploads. Source references
+are metadata only; Fita never downloads them.
+
+Use `list_music_catalog(query="", mood="")` to discover bundled tracks and
+whether an asset already exists. After explicit owner approval, call
+`import_catalog_track(catalog_id, authorized=true)` to obtain the library
+music ID. Use `list_music_library(query="", mood="")` and
+`inspect_music_asset(music_id)` to find reusable audio and provenance.
+Use the resulting music ID with the existing immutable audio recipe.
+
+The catalog records that the audio was generated for Fita; users must review
+their intended use under applicable terms and rights. There is no guarantee
+of clearance for every specific use or of seamless looping. The MIT software
+license is not a representation about third-party rights in audio.
+
+
+### M6 — speech-aware mixing
+
+A segment may specify `source_gain_db` (-60 to +12 dB) to override the composition's
+default original-audio gain. Omitted values inherit the default. The single
+background track may specify `gain_keyframes`, up to 32 points with strictly
+increasing integer `time_ms` and `gain_db` (-60 to +12). Time is relative to
+the beginning of the background playback, **not** the original track or video;
+the first point must be at 0, and points must be within the playable interval.
+Gain is smoothly interpolated in dB, holds after the final point, and overrides
+fixed `gain_db`. Track fades, placement and looping still apply independently.
+For example, music under speech can start at -24 dB, ramp to -4 dB for a montage,
+and return to -24 dB before the ending speech. A single music input continues
+across source cuts. Both the edit recipe and rendition plan retain the settings.
+Existing recipes remain compatible. No automatic movement detection is required.
+
+### M6 — multiple music cues
+
+For distinct music in different sections, use `audio.backgrounds` instead of
+`audio.background`. Supply 1–8 independently authorized music assets or repeated
+references, in playback order. Every cue requires explicit `output_start_ms`
+and `output_end_ms` on the edited timeline. Cues do not overlap; gaps are
+music-free. Each cue supports its own original source interval, gain, keyframes,
+fades and looping. Omitting all cues keeps only original source audio. Old
+single-background recipes remain valid. Both preview and export use the same
+48 kHz cue placement and preserve the full video duration. Speech-original
+gain can be independently specified for each video segment.

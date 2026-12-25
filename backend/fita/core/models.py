@@ -133,13 +133,15 @@ class AssetAnalysis(models.Model):
 
 
 class MusicAsset(models.Model):
-    """An immutable audio-only original explicitly authorized by the owner on upload."""
+    """An immutable audio-only original explicitly authorized by the owner."""
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     name = models.CharField(max_length=255)
     size_bytes = models.PositiveBigIntegerField()
     sha256 = models.CharField(max_length=64)
     mime_type = models.CharField(max_length=64)
     duration_ms = models.PositiveBigIntegerField()
+    catalog_key = models.CharField(max_length=80, unique=True, null=True, blank=True)
+    metadata = models.JSONField(default=dict, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
 
