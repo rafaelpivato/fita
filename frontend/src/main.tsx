@@ -1,8 +1,9 @@
 import React, {useEffect,useState} from "react";
 import {createRoot} from "react-dom/client";
 import "./style.css";
-import {MediaPlayer,PlaybackProvider} from "./MediaPlayer";
+import {PlaybackProvider} from "./MediaPlayer";
 import {Workspace} from "./Workspace";
+import {ProcessingSettings,StoragePanel,JobHistory} from "./Management";
 
 type Session = { initialized:boolean; authenticated:boolean; username:string|null; csrf:string };
 type Job = {id:string;kind:string;state:string;attempts:number;error:string;created_at:string;source_name:string|null};
@@ -57,10 +58,9 @@ function App(){
     {!session.initialized&&<><label htmlFor="confirmation">Confirm password</label><input id="confirmation" type="password" autoComplete="new-password" minLength={12} maxLength={256} value={confirmation} onChange={e=>setConfirmation(e.target.value)} required/></>}
     <button disabled={busy}>{busy?"Please wait…":session.initialized?"Unlock":"Create workspace"}</button></form>
   </section>:<PlaybackProvider>
-    <section className="hero"><div className="eyebrow">M4 · Audio & music</div><h1>Studio overview</h1><p>Import videos and authorized audio, prepare source analysis and render compositions through ChatGPT.</p><button disabled={busy} onClick={queue}>Run synthetic smoke test</button></section>
+    <section className="hero"><div className="eyebrow">M5 · Media management</div><h1>Studio overview</h1><p>Import videos and authorized audio, prepare source analysis and render compositions through ChatGPT.</p><button disabled={busy} onClick={queue}>Run synthetic smoke test</button></section>
     <Workspace csrf={session.csrf}/>
-    <div className="layout"><section className="panel"><h2>Processing</h2>{status?<dl>{Object.entries(status.processing).map(([k,v])=><div key={k}><dt>{k.replaceAll("_"," ")}</dt><dd>{v}</dd></div>)}</dl>:<p>Loading…</p>}</section>
-    <section className="panel"><h2>Processing jobs</h2>{status?.jobs.length===0?<p>No jobs yet. Run a smoke test to verify FFmpeg and the worker.</p>:status?.jobs.map(j=><article key={j.id}><div className="job-head"><strong>{j.kind==="composition_preview"?"Composition preview":j.kind==="composition_export"?"Final export":j.kind==="source_analysis"?"Source analysis · "+(j.source_name||"Video"):"Synthetic test"}</strong><span className="state">{j.state}</span></div><small>{new Date(j.created_at).toLocaleString()} · {j.attempts} attempt(s)</small>{j.error&&<p>{j.error}</p>}{j.state==="succeeded"&&<MediaPlayer src={url(`api/jobs/${j.id}/${j.kind==="composition_export"?"export":"preview"}.mp4`)}/>}</article>)}</section></div>
+    <div className="layout"><div>{status&&<ProcessingSettings csrf={session.csrf} processing={status.processing}/>}<StoragePanel csrf={session.csrf}/></div><JobHistory csrf={session.csrf}/></div>
   </PlaybackProvider>}
  </main>
 }

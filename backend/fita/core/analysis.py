@@ -14,7 +14,7 @@ import sys
 from django.conf import settings
 from django.db import transaction
 
-from . import media
+from . import media, configuration, execution
 from .models import AssetAnalysis, Job, SourceAsset
 
 
@@ -27,7 +27,8 @@ class AnalysisError(ValueError):
 
 
 def analysis_profile():
-    return {**settings.ANALYSIS, **{k: v for k, v in settings.PROCESSING.items() if k.startswith("preview_")},
+    processing = configuration.processing()
+    return {**settings.ANALYSIS, **{f"preview_{k}": processing[f"analysis_{k}"] for k in ("width","height","fps")},
             "pipeline": PIPELINE}
 
 
@@ -64,6 +65,7 @@ def summary(row):
     result = row.result if job.state == Job.State.SUCCEEDED else {}
     return {"id": str(row.id), "source_id": str(row.source_id), "number": row.number,
             "state": job.state, "job_id": str(job.id), "error": job.error,
+            "progress": job.progress, "stage": job.stage, "cancel_requested": job.cancel_requested,
             "profile": row.profile, "created_at": row.created_at.isoformat(),
             "transcript_count": len(result.get("transcript", {}).get("segments", [])),
             "language": result.get("transcript", {}).get("language"),
@@ -120,9 +122,9 @@ def frame_path(analysis_id, index):
     return path
 
 
-def run_ffmpeg(args, timeout=300):
-    return subprocess.run(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "info", "-y", *args],
-                          check=True, timeout=timeout, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+def run_ffmpeg(args, timeout=300, progress=None):
+    return execution.run(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "info", "-y", *args],
+                          check=True, timeout=timeout, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, progress=progress)
 
 
 def milliseconds(value, duration):
@@ -168,10 +170,10 @@ def transcribe(audio, output, profile, duration):
     cache = settings.DATA_DIR / "models"
     cache.mkdir(parents=True, exist_ok=True, mode=0o700)
     try:
-        subprocess.run([sys.executable, "-m", "fita.core.transcribe", str(audio), str(output), str(cache),
+        execution.run([sys.executable, "-m", "fita.core.transcribe", str(audio), str(output), str(cache),
                         profile["whisper_model"], str(profile["cpu_threads"]), str(duration)],
                        check=True, timeout=profile["transcription_timeout"],
-                       stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                       stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, progress=("transcribing",78,95,None))
         result = json.loads(output.read_text(encoding="utf-8"))
     except subprocess.CalledProcessError as exc:
         stderr = (exc.stderr or b"").decode(errors="replace")
@@ -208,25 +210,27 @@ def render_analysis(job):
         w, h, fps = p["preview_width"], p["preview_height"], p["preview_fps"]
         if source.width > source.height and w < h:
             w, h = h, w
-        timeout = max(90, min(1200, math.ceil(source.duration_ms/1000)*2))
+        duration = source.duration_ms/1000
+        timeout = max(90, min(1800, math.ceil(duration*max(2,w*h*fps/(180*320*8)))))
         preview = staging / "preview.mp4"
         run_ffmpeg([*media.INPUT_OPTIONS, "-i", str(original), "-map", "0:V:0", "-map", "0:a:0?",
                     "-vf", f"fps={fps},scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1",
                     "-t", str(source.duration_ms/1000), "-c:v", "libx264", "-preset", "ultrafast",
-                    "-threads", "1", "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", str(preview)], timeout)
-        count_result = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-count_frames",
+                    "-threads", "1", "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", str(preview)], timeout, ("analysis_preview",5,35,duration))
+        execution.checkpoint("counting_frames",35)
+        count_result = execution.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-count_frames",
                                        "-show_entries", "stream=nb_read_frames", "-of", "csv=p=0", str(preview)],
                                       check=True, capture_output=True, timeout=timeout)
         frame_count = int(count_result.stdout.strip())
         scene_log = run_ffmpeg(["-i", str(preview), "-vf", f"select=gt(scene\\,{p['scene_threshold']}),showinfo",
-                                "-an", "-f", "null", "-"], timeout).stderr.decode(errors="replace")
+                                "-an", "-f", "null", "-"], timeout, ("detecting_scenes",40,52,duration)).stderr.decode(errors="replace")
         scenes = sorted({milliseconds(x, source.duration_ms) for x in
                   re.findall(r"pts_time:\s*([\d.]+)", scene_log) if milliseconds(x, source.duration_ms) > 0})
         indices = selected_frames(frame_count, fps, scenes, p["max_frames"])
         # Produce image artifacts with an exact preview frame index (not a guessed seek time).
         select = "+".join(f"eq(n\\,{x})" for x in indices)
         run_ffmpeg(["-i", str(preview), "-vf", f"select={select}", "-fps_mode", "vfr", "-an",
-                    "-threads", "1", "-start_number", "0", str(staging / "frame-%03d.png")], timeout)
+                    "-threads", "1", "-start_number", "0", str(staging / "frame-%03d.png")], timeout, ("extracting_frames",52,65,None))
         frames = [{"index": i, "preview_frame": n, "timestamp_ms": min(source.duration_ms-1, round(n*1000/fps))}
                   for i, n in enumerate(indices)]
         if any(not (staging / f"frame-{i:03d}.png").is_file() for i in range(len(frames))):
@@ -237,10 +241,10 @@ def render_analysis(job):
         if source.has_audio:
             audio = staging / "audio.wav"
             run_ffmpeg([*media.INPUT_OPTIONS, "-i", str(original), "-map", "0:a:0", "-vn",
-                        "-t", str(source.duration_ms/1000), "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(audio)], timeout)
+                        "-t", str(source.duration_ms/1000), "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(audio)], timeout, ("extracting_audio",65,73,duration))
             silence_log = run_ffmpeg(["-i", str(audio), "-af",
                                       f"silencedetect=noise={p['silence_db']}dB:d={p['silence_min_ms']/1000}",
-                                      "-f", "null", "-"], timeout).stderr.decode(errors="replace")
+                                      "-f", "null", "-"], timeout, ("detecting_silence",73,78,duration)).stderr.decode(errors="replace")
             silences = silence_intervals(silence_log, source.duration_ms, p["silence_min_ms"])
             if silences and silences[0]["start_ms"] == 0 and silences[0]["end_ms"] >= source.duration_ms-40:
                 transcript = {"status": "silent_audio", "language": None, "segments": []}
@@ -253,6 +257,7 @@ def render_analysis(job):
                   "preview": {"width": w, "height": h, "fps": fps, "frames": frame_count},
                   "silences": silences, "scenes": [{"timestamp_ms": x} for x in scenes],
                   "frames": frames, "transcript": transcript}
+        execution.checkpoint("publishing",97)
         shutil.rmtree(final, ignore_errors=True)
         staging.replace(final)
         AssetAnalysis.objects.filter(pk=row.id).update(result=result)

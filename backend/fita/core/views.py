@@ -7,7 +7,7 @@ from django.http import FileResponse, HttpResponse, JsonResponse, Http404
 from django.middleware.csrf import get_token
 from django.views.decorators.http import require_GET, require_POST, require_http_methods
 from django.views.decorators.csrf import ensure_csrf_cookie
-from . import security, jobs
+from . import security, jobs, configuration, media
 from .models import Job
 
 def _authenticated(request):
@@ -83,19 +83,24 @@ def _not_auth():
 def status(request):
     if not _authenticated(request):
         return _not_auth()
-    return JsonResponse({"milestone":"M4","processing":settings.PROCESSING,"jobs":jobs.list_jobs()})
+    return JsonResponse({"milestone":"M5","processing":configuration.processing(),"jobs":jobs.list_jobs()})
 
-@require_POST
+@require_http_methods(["GET","POST"])
 def queue(request):
     if not _authenticated(request):
         return _not_auth()
-    return JsonResponse(jobs.create_job(),status=202)
+    try:
+        if request.method == "GET":
+            return JsonResponse({"jobs":jobs.list_jobs(int(request.GET.get("offset",0)),int(request.GET.get("limit",20)))})
+        return JsonResponse(jobs.create_job(),status=202)
+    except (ValueError, media.MediaError) as exc:
+        return JsonResponse({"error":str(exc)},status=400)
 
 @require_http_methods(["GET", "HEAD"])
 def artifact(request, identifier, name):
     if not _authenticated(request):
         return _not_auth()
-    if name not in ("preview.mp4","frame.png","export.mp4") or not Job.objects.filter(pk=identifier,state=Job.State.SUCCEEDED).exists():
+    if name not in ("preview.mp4","frame.png","export.mp4") or not Job.objects.filter(pk=identifier,state=Job.State.SUCCEEDED,artifacts_purged_at__isnull=True).exists():
         raise Http404
     path=jobs.artifact_dir(identifier)/name
     if not path.is_file():

@@ -16,7 +16,7 @@ from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.routing import Route, Mount
-from fita.core import jobs, security, media, analysis, editorial, music
+from fita.core import jobs, security, media, analysis, editorial, music, configuration, storage
 from typing_extensions import TypedDict, NotRequired
 from pydantic import StrictInt, StrictStr, StrictFloat, StrictBool
 from fita.core.models import Job
@@ -28,7 +28,7 @@ CLIENT, REDIRECT = security.CLIENT, security.REDIRECT
 # access tokens before SDK transport processing. DevStack strips untrusted
 # forwarding headers and does not publish this container's port.
 mcp = FastMCP(
-    "Fita", instructions="Fita M4: inspect collections/projects, automatic source analysis, transcripts, scenes, silence intervals and timestamped frames; propose silence cuts and captions, create/revise immutable recipes with fades and centered zoom, preview and explicitly export. List the authorized local music library and mix an optional background track with the original audio. Upload authorized audio only through the private web UI. Never fetch media from remote URLs. Upload original media through the private web UI. Synthetic smoke tools remain available. Never infer completion from a queue receipt.",
+    "Fita", instructions="Fita M5: manage collections and projects, reuse source originals by reference, set analysis/preview/export profiles, inspect job progress, cancel/retry interrupted jobs and explicitly purge generated outputs; inspect storage. inspect collections/projects, automatic source analysis, transcripts, scenes, silence intervals and timestamped frames; propose silence cuts and captions, create/revise immutable recipes with fades and centered zoom, preview and explicitly export. List the authorized local music library and mix an optional background track with the original audio. Upload authorized audio only through the private web UI. Never fetch media from remote URLs. Upload original media through the private web UI. Synthetic smoke tools remain available. Never infer completion from a queue receipt.",
     streamable_http_path="/", stateless_http=True, json_response=True,
     transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
 )
@@ -36,7 +36,7 @@ mcp = FastMCP(
 @mcp.tool()
 async def fita_status() -> dict:
     """Check the current milestone, processing profile and recent worker jobs (read only)."""
-    return {"milestone":"M4","processing":settings.PROCESSING,"jobs":await sync_to_async(jobs.list_jobs)()}
+    return {"milestone":"M5","processing":await sync_to_async(configuration.processing)(),"jobs":await sync_to_async(jobs.list_jobs)()}
 
 @mcp.tool()
 async def queue_smoke_job() -> dict:
@@ -44,16 +44,96 @@ async def queue_smoke_job() -> dict:
     return await sync_to_async(jobs.create_job)()
 
 @mcp.tool()
-async def list_jobs() -> list[dict]:
-    """List the 20 most recent processing jobs, including their execution state."""
-    return await sync_to_async(jobs.list_jobs)()
+async def list_jobs(offset: StrictInt = 0, limit: StrictInt = 20) -> list[dict]:
+    """List active jobs first, then recent completed jobs; page by offset, limit 1–50."""
+    return await sync_to_async(jobs.list_jobs)(offset, limit)
+
+
+class ProcessingPatch(TypedDict, total=False):
+    analysis_width: StrictInt
+    analysis_height: StrictInt
+    analysis_fps: StrictInt
+    preview_width: StrictInt
+    preview_height: StrictInt
+    preview_fps: StrictInt
+    export_width: StrictInt
+    export_height: StrictInt
+    export_fps: StrictInt
+
+
+@mcp.tool()
+async def get_processing_profiles() -> dict:
+    """Read global defaults for future analysis, preview and export jobs."""
+    return await sync_to_async(configuration.processing)()
+
+
+@mcp.tool()
+async def update_processing_profiles(values: ProcessingPatch) -> dict:
+    """Persist a partial profile patch for future jobs. Existing jobs keep their captured profile. Even width/height; analysis up to HD, preview/export up to full HD; analysis 1–15 fps, preview/export 1–30."""
+    return await sync_to_async(configuration.update)(values)
+
+
+@mcp.tool()
+async def reset_processing_profiles() -> dict:
+    """Restore deployment defaults for future jobs; existing jobs are unchanged."""
+    return await sync_to_async(configuration.reset)()
+
+
+@mcp.tool()
+async def rename_collection(collection_id: str, name: str) -> dict:
+    """Rename a collection without changing media or project IDs."""
+    return await sync_to_async(media.rename_collection)(collection_id,name)
+
+
+@mcp.tool()
+async def update_project(project_id: str, name: str | None = None, collection_id: str | None = None) -> dict:
+    """Rename and/or move a project to another collection without moving source bytes."""
+    return await sync_to_async(media.update_project)(project_id,name,collection_id)
+
+
+@mcp.tool()
+async def reuse_source(project_id: str, source_id: str) -> dict:
+    """Reference an existing original in another project, retaining its hash and queuing independent analysis. Idempotent for a project and original."""
+    return await sync_to_async(media.reuse_source)(project_id,source_id)
+
+
+@mcp.tool()
+async def get_job(job_id: str) -> dict:
+    """Inspect one job, including current stage, progress, error and captured rendition profile."""
+    return await sync_to_async(jobs.get_job)(job_id)
+
+
+@mcp.tool()
+async def cancel_job(job_id: str) -> dict:
+    """Cancel a queued job or request cancellation of an active media subprocess. Poll until cancelled."""
+    return await sync_to_async(jobs.cancel)(job_id)
+
+
+@mcp.tool()
+async def retry_job(job_id: str) -> dict:
+    """Retry a failed or cancelled job with its original immutable processing profile."""
+    return await sync_to_async(jobs.retry)(job_id)
+
+
+@mcp.tool()
+async def purge_job_artifacts(job_id: str, confirm: StrictBool = False) -> dict:
+    """Remove generated artifacts of a terminal job only, preserving original media, analysis frame references, recipes and history. Explicit confirmation required."""
+    if not confirm:
+        raise ValueError("Explicit confirmation required")
+    return await sync_to_async(jobs.purge)(job_id)
+
+
+@mcp.tool()
+async def storage_report() -> dict:
+    """Report original/media references, music, artifacts, model cache and free disk bytes."""
+    return await sync_to_async(storage.report)()
 
 @mcp.tool()
 async def get_demo_frame(job_id: str) -> Image:
     """Return the first frame (timestamp 0 ms) of a completed synthetic smoke job as image content."""
     try:
         target=jobs.artifact_dir(job_id)/"frame.png"
-        succeeded=await Job.objects.filter(pk=job_id,state=Job.State.SUCCEEDED,kind="synthetic_smoke").aexists()
+        succeeded=await Job.objects.filter(pk=job_id,state=Job.State.SUCCEEDED,kind="synthetic_smoke",artifacts_purged_at__isnull=True).aexists()
     except (ValueError, django.core.exceptions.ValidationError):
         raise ValueError("Invalid job ID") from None
     if not succeeded or not target.is_file():
