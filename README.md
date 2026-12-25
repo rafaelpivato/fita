@@ -324,3 +324,15 @@ For example, music under speech can start at -24 dB, ramp to -4 dB for a montage
 and return to -24 dB before the ending speech. A single music input continues
 across source cuts. Both the edit recipe and rendition plan retain the settings.
 Existing recipes remain compatible. No automatic movement detection is required.
+
+### M6 — multiple music cues
+
+For distinct music in different sections, use `audio.backgrounds` instead of
+`audio.background`. Supply 1–8 independently authorized music assets or repeated
+references, in playback order. Every cue requires explicit `output_start_ms`
+and `output_end_ms` on the edited timeline. Cues do not overlap; gaps are
+music-free. Each cue supports its own original source interval, gain, keyframes,
+fades and looping. Omitting all cues keeps only original source audio. Old
+single-background recipes remain valid. Both preview and export use the same
+48 kHz cue placement and preserve the full video duration. Speech-original
+gain can be independently specified for each video segment.

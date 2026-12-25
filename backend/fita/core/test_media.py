@@ -150,6 +150,10 @@ class MediaTests(TransactionTestCase):
             self.assertEqual(mixed["audio"]["background"]["gain_db"],-20)
             self.assertEqual(mixed["segments"][0]["source_gain_db"],-60)
             self.assertEqual(mixed["audio"]["background"]["gain_keyframes"][1]["gain_db"],-4)
+            multi = call("revise_composition", {"composition_id": edit["composition_id"], "segments": segments,
+                "audio":{"backgrounds":[{"music_id":library_asset["id"],"output_start_ms":0,"output_end_ms":500},
+                                       {"music_id":bundled["id"],"output_start_ms":500,"output_end_ms":1250}]}})
+            self.assertEqual(len(multi["audio"]["backgrounds"]),2)
             final = call("export_composition", {"edit_id": revised["id"]})
             self.assertEqual(final["kind"], "composition_export")
             self.assertEqual(call("list_edit_renditions", {"edit_id": revised["id"]})["result"][0]["id"], final["id"])
@@ -406,3 +410,41 @@ class MediaTests(TransactionTestCase):
         revised = media.revise_composition(edit["composition_id"], segments)
         self.assertEqual(revised["audio"], edit["audio"])
         self.assertEqual(EditVersion.objects.get(pk=edit["id"]).segments, edit["segments"])
+        # Two independent music cues, a clear transition, and a music-free speech outro.
+        second_bed = self.upload_music(tone("diagnostic-bed-B.wav", 1379, 4).read_bytes()).json()
+        cues = [{"music_id": track["id"], "start_ms": 0, "end_ms": 1000,
+                 "output_start_ms": 0, "output_end_ms": 1000, "gain_db": -10, "fade_out_ms": 100},
+                {"music_id": second_bed["id"], "start_ms": 200, "end_ms": 1200,
+                 "output_start_ms": 1000, "output_end_ms": 2000, "gain_db": 0, "fade_in_ms": 50,
+                 "fade_out_ms": 100}]
+        for bad in ([], cues[::-1], [cues[0], dict(cues[1], output_start_ms=900)],
+                    [dict(cues[0], output_end_ms=3001)], [{"music_id": track["id"]}], [cues[0]] * 9):
+            with self.assertRaises(media.MediaError):
+                music.validate({"backgrounds": bad}, 3000)
+        with self.assertRaises(media.MediaError):
+            music.validate({"background": background, "backgrounds": cues}, 3000)
+        multi = media.create_composition(self.project["id"], "Two music cues", segments,
+                                         {"source_gain_db": 0, "backgrounds": cues})
+        for mode in ("preview", "export"):
+            receipt = media.queue_rendition(multi["id"], mode)
+            plan = receipt["rendition"]["profile"]["audio"]
+            self.assertEqual(plan["output_samples"], 144000)
+            self.assertEqual([(c["output_start_sample"], c["output_end_sample"]) for c in plan["backgrounds"]],
+                             [(0, 48000), (48000, 96000)])
+            jobs.process_job.call_local(receipt["id"])
+            job = Job.objects.get(pk=receipt["id"])
+            self.assertEqual(job.state, Job.State.SUCCEEDED, job.error)
+            path = jobs.artifact_dir(job.id) / (mode + ".mp4")
+            raw = subprocess.check_output(["ffmpeg", "-v", "error", "-i", str(path), "-map", "0:a:0",
+                                           "-ac", "1", "-ar", "48000", "-f", "s16le", "-"])
+            samples = struct.unpack("<" + "h" * (len(raw) // 2), raw)
+            first = [magnitude(997, t, t + .3) for t in (.3, 1.3, 2.3)]
+            second = [magnitude(1379, t, t + .3) for t in (.3, 1.3, 2.3)]
+            voice = [magnitude(431, t, t + .3) for t in (.3, 1.3, 2.3)]
+            self.assertGreater(first[0], max(first[1:]) * 15)
+            self.assertGreater(second[1], max(second[0], second[2]) * 15)
+            self.assertGreater(second[1], first[0] * 2)
+            self.assertGreater(voice[0], voice[1] * 30)
+            self.assertGreater(voice[2], voice[1] * 30)
+            self.assertGreater(voice[2], max(first[2], second[2]) * 30)
+        self.assertEqual(media.revise_composition(multi["composition_id"], segments)["audio"], multi["audio"])

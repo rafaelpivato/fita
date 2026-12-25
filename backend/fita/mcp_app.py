@@ -28,7 +28,7 @@ CLIENT, REDIRECT = security.CLIENT, security.REDIRECT
 # access tokens before SDK transport processing. DevStack strips untrusted
 # forwarding headers and does not publish this container's port.
 mcp = FastMCP(
-    "Fita", instructions="Fita M6: manage collections and projects, reuse source originals by reference, set analysis/preview/export profiles, inspect job progress, cancel/retry interrupted jobs and explicitly purge generated outputs; inspect storage. inspect collections/projects, automatic source analysis, transcripts, scenes, silence intervals and timestamped frames; propose silence cuts and captions, create/revise immutable recipes with fades and centered zoom, preview and explicitly export. Search the bundled music catalog and local music library, inspect provenance, import a bundled track only after explicit owner approval, and mix one continuous background track with per-segment source gain and background gain keyframes for speech-aware volume ramps. Upload authorized audio only through the private web UI. Never fetch media from remote URLs. Upload original media through the private web UI. Synthetic smoke tools remain available. Never infer completion from a queue receipt.",
+    "Fita", instructions="Fita M6: manage collections and projects, reuse source originals by reference, set analysis/preview/export profiles, inspect job progress, cancel/retry interrupted jobs and explicitly purge generated outputs; inspect storage. inspect collections/projects, automatic source analysis, transcripts, scenes, silence intervals and timestamped frames; propose silence cuts and captions, create/revise immutable recipes with fades and centered zoom, preview and explicitly export. Search the bundled music catalog and local music library, inspect provenance, import a bundled track only after explicit owner approval, and mix one or multiple sequential background tracks with per-segment source gain and background gain keyframes for speech-aware volume ramps. Upload authorized audio only through the private web UI. Never fetch media from remote URLs. Upload original media through the private web UI. Synthetic smoke tools remain available. Never infer completion from a queue receipt.",
     streamable_http_path="/", stateless_http=True, json_response=True,
     transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
 )
@@ -232,6 +232,7 @@ class BackgroundTrack(TypedDict):
 class AudioRecipe(TypedDict):
     source_gain_db: NotRequired[StrictFloat]
     background: NotRequired[BackgroundTrack]
+    backgrounds: NotRequired[list[BackgroundTrack]]
 
 
 @mcp.tool()
@@ -260,13 +261,13 @@ async def inspect_music_asset(music_id: str) -> dict:
 
 @mcp.tool()
 async def create_composition(project_id: str, name: str, segments: list[Segment], audio: AudioRecipe | None = None) -> dict:
-    """Create an immutable version 1 from ordered source segments; start_ms inclusive, end_ms exclusive. Optional fade_in_ms/fade_out_ms (to/from black and audio silence), zoom_start/zoom_end (1–2 centered), captions (plain text with original-source timestamps), analysis_id, and per-segment source_gain_db (-60 to +12, overrides global gain). Optional audio: source_gain_db (-60 to +12, default 0); background with authorized music_id, original start_ms/end_ms, edited output_start_ms/output_end_ms, gain_db (default -18), optional gain_keyframes [{time_ms,gain_db}] (1–32 increasing, first time 0, track playback-relative milliseconds, smooth dB ramps overriding fixed gain), fades in ms, and loop (default false). Omit audio to retain source sound with any per-segment gain overrides."""
+    """Create an immutable version 1 from ordered source segments; start_ms inclusive, end_ms exclusive. Optional fade_in_ms/fade_out_ms (to/from black and audio silence), zoom_start/zoom_end (1–2 centered), captions (plain text with original-source timestamps), analysis_id, and per-segment source_gain_db (-60 to +12, overrides global gain). Optional audio: source_gain_db (-60 to +12, default 0); background with authorized music_id, original start_ms/end_ms, edited output_start_ms/output_end_ms, gain_db (default -18), optional gain_keyframes [{time_ms,gain_db}] (1–32 increasing, first time 0, track playback-relative milliseconds, smooth dB ramps overriding fixed gain), fades in ms, and loop (default false). Alternatively use backgrounds (1–8 tracks, explicit output_start_ms/output_end_ms, ordered non-overlapping intervals, gaps allowed); never provide both. Omit audio to retain source sound with any per-segment gain overrides."""
     return await sync_to_async(media.create_composition)(project_id, name, segments, audio)
 
 
 @mcp.tool()
 async def revise_composition(composition_id: str, segments: list[Segment], audio: AudioRecipe | None = None) -> dict:
-    """Create a new immutable version. Omit audio to preserve the latest audio recipe; pass {} to remove the background and reset global source gain. Segment source_gain_db overrides global; background gain_keyframes ramp smoothly in playback-relative milliseconds. A supplied audio recipe replaces the previous one and is validated against the new duration."""
+    """Create a new immutable version. Omit audio to preserve the latest audio recipe; pass {} to remove the background and reset global source gain. Segment source_gain_db overrides global; background gain_keyframes ramp smoothly in playback-relative milliseconds. Use background or backgrounds (1–8 ordered tracks with explicit non-overlapping output intervals). A supplied audio recipe replaces the previous one and is validated against the new duration."""
     return await sync_to_async(media.revise_composition)(composition_id, segments, audio)
 
 
