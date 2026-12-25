@@ -15,12 +15,23 @@ class Job(models.Model):
         RUNNING = "running"
         SUCCEEDED = "succeeded"
         FAILED = "failed"
+        CANCELLED = "cancelled"
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     state = models.CharField(max_length=16, choices=State.choices, default=State.QUEUED)
     kind = models.CharField(max_length=32, default="synthetic_smoke")
     rendition = models.OneToOneField("Rendition", on_delete=models.PROTECT, null=True, blank=True, related_name="job")
     analysis = models.OneToOneField("AssetAnalysis", on_delete=models.PROTECT, null=True, blank=True, related_name="job")
     attempts = models.PositiveSmallIntegerField(default=0)
+    progress = models.PositiveSmallIntegerField(default=0)
+    stage = models.CharField(max_length=48, default="queued")
+    cancel_requested = models.BooleanField(default=False)
+    run_token = models.CharField(max_length=36, blank=True)
+    heartbeat_at = models.DateTimeField(null=True, blank=True)
+    started_at = models.DateTimeField(null=True, blank=True)
+    finished_at = models.DateTimeField(null=True, blank=True)
+    artifacts_purged_at = models.DateTimeField(null=True, blank=True)
+    # Synthetic jobs also capture the processing profile at queue time.
+    profile = models.JSONField(default=dict, blank=True)
     error = models.CharField(max_length=200, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -68,6 +79,7 @@ class SourceAsset(models.Model):
     """Original bytes are immutable; storage paths are generated from the asset ID."""
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     project = models.ForeignKey(Project, on_delete=models.PROTECT, related_name="sources")
+    original_asset = models.ForeignKey("self", on_delete=models.PROTECT, null=True, blank=True, related_name="reuses")
     name = models.CharField(max_length=255)
     size_bytes = models.PositiveBigIntegerField()
     sha256 = models.CharField(max_length=64)
@@ -129,3 +141,10 @@ class MusicAsset(models.Model):
     mime_type = models.CharField(max_length=64)
     duration_ms = models.PositiveBigIntegerField()
     created_at = models.DateTimeField(auto_now_add=True)
+
+
+class WorkspaceSettings(models.Model):
+    """Singleton overrides persisted across runtime restarts."""
+    id = models.PositiveSmallIntegerField(primary_key=True, default=1, editable=False)
+    processing = models.JSONField(default=dict)
+    updated_at = models.DateTimeField(auto_now=True)

@@ -10,7 +10,7 @@ from pathlib import Path
 from django.conf import settings
 from django.db import transaction
 
-from . import editorial, music
+from . import editorial, music, configuration, execution
 from .models import Collection, Project, SourceAsset, Composition, EditVersion, Rendition, Job
 
 
@@ -53,12 +53,12 @@ def source_data(row):
             "analysis": summary(latest) if latest else None,
             "size_bytes": row.size_bytes, "sha256": row.sha256, "mime_type": row.mime_type,
             "duration_ms": row.duration_ms, "width": row.width, "height": row.height,
-            "has_audio": row.has_audio}
+            "has_audio": row.has_audio, "original_asset_id": str(row.original_asset_id or row.id), "reused": bool(row.original_asset_id)}
 
 
 def edit_data(row):
     return {"id": str(row.id), "composition_id": str(row.composition_id), "number": row.number,
-            "duration_ms": row.duration_ms, "segments": row.segments, "audio": row.audio, "renditions": [{"id": j["id"], "kind": j["kind"], "state": j["state"], "error": j["error"]} for j in edit_renditions(row.id)]}
+            "duration_ms": row.duration_ms, "segments": row.segments, "audio": row.audio, "renditions": [{k: j[k] for k in ("id","kind","state","error","progress","stage","cancel_requested","artifacts_purged")} for j in edit_renditions(row.id)]}
 
 
 def edit_renditions(edit_id):
@@ -89,6 +89,43 @@ def create_project(collection_id, name):
     return project_data(Project.objects.create(collection=_get(Collection, collection_id), name=_name(name)))
 
 
+@transaction.atomic
+def rename_collection(collection_id, name):
+    row = _get(Collection, collection_id)
+    row.name = _name(name)
+    row.save(update_fields=["name"])
+    return collection_data(row)
+
+
+@transaction.atomic
+def update_project(project_id, name=None, collection_id=None):
+    row = _get(Project, project_id)
+    if name is not None:
+        row.name = _name(name)
+    if collection_id is not None:
+        row.collection = _get(Collection, collection_id)
+    row.save(update_fields=["name", "collection"])
+    return project_data(row)
+
+
+@transaction.atomic
+def reuse_source(project_id, source_id):
+    project = _get(Project, project_id)
+    source = _get(SourceAsset, source_id)
+    canonical = source.original_asset_id or source.id
+    from django.db.models import Q
+    existing = project.sources.filter(Q(pk=canonical) | Q(original_asset_id=canonical)).first()
+    if existing:
+        return source_data(existing)
+    if not source_path(canonical).is_file():
+        raise MediaError("Original media is missing")
+    metadata = {key: getattr(source, key) for key in ("name", "size_bytes", "sha256", "mime_type", "duration_ms", "width", "height", "has_audio")}
+    row = SourceAsset.objects.create(project=project, original_asset_id=canonical, **metadata)
+    from .analysis import queue_analysis
+    queue_analysis(row.id, initial=True)
+    return source_data(row)
+
+
 def project_detail(project_id):
     project = _get(Project, project_id)
     return {"project": project_data(project),
@@ -101,7 +138,8 @@ def source_dir(asset_id):
 
 
 def source_path(asset_id):
-    return source_dir(asset_id) / "original"
+    canonical = SourceAsset.objects.filter(pk=_uuid(asset_id)).values_list("original_asset_id", flat=True).first()
+    return source_dir(canonical or asset_id) / "original"
 
 
 # Disallow playlists, network protocols and arbitrary demuxers. Input names
@@ -173,6 +211,7 @@ def validate_segments(project_id, segments):
         raise MediaError(f"Provide 1–{settings.MAX_SEGMENTS} segments")
     validated = []
     duration = 0
+    preview_fps = configuration.processing()["preview_fps"]
     for segment in segments:
         if not isinstance(segment, dict) or not {"source_id", "start_ms", "end_ms"} <= set(segment) or set(segment) - {"source_id", "start_ms", "end_ms", "fade_in_ms", "fade_out_ms", "zoom_start", "zoom_end", "captions", "analysis_id"}:
             raise MediaError("Each segment requires source_id, start_ms and end_ms")
@@ -183,7 +222,7 @@ def validate_segments(project_id, segments):
         if type(begin) is not int or type(end) is not int or not 0 <= begin < end <= source.duration_ms:
             raise MediaError("Segment requires integer milliseconds within the source duration")
         # A preview must be long enough to contain at least one output frame.
-        if end - begin < math.ceil(1000 / settings.PROCESSING["preview_fps"]):
+        if end - begin < math.ceil(1000 / preview_fps):
             raise MediaError("Segment is shorter than one preview frame")
         duration += end - begin
         validated.append({"source_id": str(source.id), "start_ms": begin, "end_ms": end, **editorial.validate_effects(segment, source)})
@@ -229,14 +268,15 @@ def queue_rendition(edit_id, mode="preview"):
     edit = _get(EditVersion, edit_id)
     if Job.objects.filter(state__in=[Job.State.QUEUED, Job.State.RUNNING]).count() >= 20:
         raise MediaError("Job queue is full; try again after current jobs finish")
-    profile = {key: settings.PROCESSING[f"{mode}_{key}"] for key in ("width", "height", "fps")}
+    processing = configuration.processing()
+    profile = {key: processing[f"{mode}_{key}"] for key in ("width", "height", "fps")}
     profile.update(mode=mode, **editorial.plan(edit.segments, profile["fps"]))
     if edit.audio:
         profile["audio"] = music.plan(edit.audio, profile["output_frames"], profile["fps"])
     rendition = Rendition.objects.create(edit=edit, profile=profile)
     job = Job.objects.create(kind=f"composition_{mode}", rendition=rendition)
     from .jobs import process_job, serialize
-    transaction.on_commit(lambda: process_job(str(job.id)))
+    transaction.on_commit(lambda: process_job(str(job.id)), robust=True)
     return serialize(job)
 
 
@@ -313,10 +353,14 @@ def render_preview(job):
     try:
         if captions:
             subtitle.write_text(editorial.ass_text(profile), encoding="utf-8")
-        subprocess.run(args, cwd=target, check=True, timeout=140, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        duration = profile["output_frames"]/fps
+        timeout = max(140, min(1200, math.ceil(duration*width*height*fps/(360*640*12)*3)))
+        execution.run(args, cwd=target, check=True, timeout=timeout, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                      progress=("rendering",5,90,duration))
+        execution.checkpoint("verifying", 92)
         if not temp.is_file() or not temp.stat().st_size:
             raise MediaError("Empty rendition")
-        actual = subprocess.run(["ffprobe", "-v", "error", *INPUT_OPTIONS, "-select_streams", "v:0",
+        actual = execution.run(["ffprobe", "-v", "error", *INPUT_OPTIONS, "-select_streams", "v:0",
                                  "-show_entries", "stream=nb_frames,duration", "-of", "json", str(temp)],
                                 check=True, timeout=15, capture_output=True)
         video = json.loads(actual.stdout)["streams"][0]
@@ -324,11 +368,12 @@ def render_preview(job):
                 or abs(float(video["duration"]) - profile["output_frames"] / fps) > .01):
             raise MediaError("Rendition duration or frame count does not match the planned timeline")
         if audio_plan and final_audio:
-            audio = subprocess.run(["ffprobe", "-v", "error", *INPUT_OPTIONS, "-select_streams", "a:0",
+            audio = execution.run(["ffprobe", "-v", "error", *INPUT_OPTIONS, "-select_streams", "a:0",
                                     "-show_entries", "stream=duration", "-of", "csv=p=0", str(temp)],
                                    check=True, timeout=15, capture_output=True)
             if abs(float(audio.stdout.strip()) - audio_plan["output_samples"] / music.SAMPLE_RATE) > .03:
                 raise MediaError("Rendered audio does not match the planned duration")
+        execution.checkpoint("publishing", 97)
         temp.replace(target / f"{mode}.mp4")
     finally:
         temp.unlink(missing_ok=True)

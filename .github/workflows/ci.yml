@@ -2,7 +2,7 @@ name: Fita CI
 on:
   pull_request:
   push:
-    branches: [main, m4-audio-music]
+    branches: [main, m5-media-management]
 permissions:
   contents: read
 jobs:

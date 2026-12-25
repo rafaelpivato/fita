@@ -5,3 +5,14 @@
 .media-player{display:flex;flex-direction:column;align-items:flex-start;gap:10px;margin-top:12px}.media-actions{display:flex;flex-wrap:wrap;gap:8px}.media-player a{font-weight:650;color:#254e41}.media-player video{max-height:65vh;height:auto;width:100%;object-fit:contain}.media-player .quiet{font-size:14px}
 
 .music-library{margin-bottom:24px}.music-library form{margin-top:12px}.music-library .job-head h2{margin:0}.music-library a{color:#254e41;font-weight:650}.authorization{display:flex;align-items:center;gap:8px}.authorization input{width:20px;height:20px}
+
+.profile-fields{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.5rem}
+.profile-fields input{min-width:0;width:100%;box-sizing:border-box}
+.profile-preset,.button-row{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;margin:.5rem 0}
+.profile-preset button,.button-row button{width:auto;max-width:100%;margin:0}
+fieldset{min-width:0;border:1px solid #d9dcd5;border-radius:.5rem;padding:.7rem;margin:0 0 .8rem}
+legend{font-weight:600;padding:0 .35rem}
+progress{width:100%;accent-color:#25594d;height:.65rem;margin:.35rem 0}
+.management{padding:.7rem;border:1px solid #d9dcd5;border-radius:.5rem;margin:.7rem 0}
+.management summary{cursor:pointer;font-weight:600}
+.management form{margin-top:1rem;padding-top:.75rem;border-top:1px solid #d9dcd5}

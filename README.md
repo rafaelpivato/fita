@@ -112,7 +112,7 @@ hashes and the rendered preview.
 
 ### Limitations
 
-M3 supports source analysis, bounded editorial recipes, captions and final export. M4 adds a local audio library and optional background mixing; advanced media management remains a future milestone. A single worker processes bounded
+M3 supports source analysis, bounded editorial recipes, captions and final export. M4 adds a local audio library and optional background mixing; M5 adds workspace media management and job recovery. A single worker processes bounded
 jobs and reconciles interrupted work; the private web authentication and MCP access are separate
 from the DevStack operator session. Runtime switching makes Fita temporarily
 unavailable without deleting its named volume. For security, never publish
@@ -243,3 +243,38 @@ Review the preview in the project, revise the composition if necessary, then
 explicitly export the chosen version. CI uses silent audio fixtures (no
 generated or protected music); use your own uploaded authorized audio for real
 listening acceptance.
+
+### M5 — Media Management
+
+The private web workspace supports renaming collections, renaming/moving projects
+and reusing a video from another project without uploading or duplicating its
+original bytes. A reused video receives a project-local ID and independent
+analysis; the original hash and download remain identical. Existing edits and
+music-library references are unchanged.
+
+Processing profiles are workspace-wide, persisted in SQLite, and editable in the
+web UI or through `get_processing_profiles`, `update_processing_profiles` and
+`reset_processing_profiles`. Choose even dimensions and integer frame rates:
+analysis up to HD (1–15 fps), preview and export up to Full HD (1–30 fps), portrait
+or landscape. Existing deployment defaults remain low-resource. New jobs capture
+their settings; modifying a profile never changes previous analysis, recipes or
+renditions. Analysis may orient its canvas to match the source. Preview and
+export use the configured canvas. Use a lower profile on modest hardware.
+
+Job history prioritizes active jobs and supports pagination, stage/progress,
+cancellation, retry with the original profile, and bounded stale-heartbeat
+recovery. FFmpeg progress is based on output time within a processing stage.
+Whisper reports its stage rather than estimating transcription completion.
+Cancellation terminates the active subprocess when possible. Three interrupted
+attempts require explicit retry. The worker is intentionally single-process
+(single consumer thread); do not scale worker replicas.
+
+Storage shows unique original video bytes, reused references, authorized audio,
+generated artifacts, local models and available disk space. Clear generated files
+of completed renders or unsuccessful jobs only after explicit confirmation.
+Completed source analysis is retained to preserve frame and transcript references.
+Originals, music assets, edit versions and job history are never deleted by this
+operation. Re-render an existing version to regenerate a cleared export or preview.
+
+The shared music library remains workspace-wide; a supplied music catalog is
+separate backlog work. No visual timeline or external media acquisition is added.

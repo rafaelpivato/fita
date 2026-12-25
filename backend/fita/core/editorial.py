@@ -81,7 +81,8 @@ def suggest(project_id, source_ids, remove_silence=True, include_captions=True,
     if type(min_silence_ms) is not int or type(keep_silence_ms) is not int or not 100 <= min_silence_ms <= 10000 or not 0 <= keep_silence_ms <= 1000:
         raise MediaError("Invalid silence threshold or padding")
     segments = []
-    minimum = math.ceil(1000 / settings.PROCESSING["preview_fps"])
+    from .configuration import processing
+    minimum = math.ceil(1000 / processing()["preview_fps"])
     for identifier in source_ids:
         source = _get(SourceAsset, identifier)
         if source.project_id != project.id:
