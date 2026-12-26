@@ -144,6 +144,14 @@ def evidence_for(segment, source):
 def freeze(segments, recipe):
     """Resolve evidence and effective numbers once, at new edit creation."""
     from .models import SourceAsset
+    if "dialogue" in recipe:
+        result = {"version": VERSION, "segments": [], "ducking": recipe.get("ducking", {"enabled":False}),
+                  "dialogue": []}
+        # Dialogue replaces linked audio; only audible independent placements
+        # participate in M8 treatment and ducking.
+        result["dialogue"] = freeze(recipe["dialogue"], {k: v for k,v in recipe.items() if k != "dialogue"}
+                                      | {"ducking": result["ducking"]})["segments"]
+        return result
     if "treatment" not in recipe and "ducking" not in recipe and not any("audio_treatment" in s for s in segments):
         return {}
     result = {"version": VERSION, "segments": [], "ducking": recipe.get("ducking", {"enabled":False})}
@@ -192,21 +200,40 @@ def inspect_mix(edit_id):
             "state":"frozen" if edit.audio_processing else "legacy"}
 
 
-def rendition_plan(frozen, timeline, fps):
+def rendition_plan(frozen, timeline, fps, dialogue=None):
     """Map speech from segment-relative milliseconds to actual output clock."""
     if not frozen:
         return {}
     result = {**frozen}
+    treatments = frozen["segments"]
+    if treatments and any("recipe_segment_index" in segment for segment in timeline):
+        # Apply identical frozen treatment to every ramp piece, while
+        # intersecting speech evidence with its actual source interval.
+        treatments = []
+        for segment in timeline:
+            original = frozen["segments"][segment["recipe_segment_index"]]
+            offset = segment["recipe_source_offset_ms"]
+            length = segment["end_ms"]-segment["start_ms"]
+            speech = merge([(max(a,offset)-offset,min(b,offset+length)-offset)
+                            for a,b in original["speech_intervals"]])
+            treatments.append({**original,"speech_intervals":speech})
+        result["segments"] = treatments
     duck = frozen["ducking"]
     speech = []
     if duck.get("enabled"):
-        for segment, treatment in zip(timeline,frozen["segments"]):
+        for segment, treatment in zip(timeline,treatments):
             start = segment["output_start_frame"] * 1000 / fps
             from .editorial import source_offset_ms
             length = segment.get("source_playback_frames", segment["output_end_frame"]-segment["output_start_frame"]) * 1000 / fps
             for a,b in treatment["speech_intervals"]:
                 speech.append((round(start+min(source_offset_ms(segment,a),length)),
                                round(start+min(source_offset_ms(segment,b),length))))
+        for cue in dialogue or []:
+            treatment = frozen["dialogue"][cue["cue_index"]]
+            start = cue["output_start_sample"] / 48
+            length = cue["play_samples"] / 48
+            for a,b in treatment["speech_intervals"]:
+                speech.append((round(start+min(a,length)), round(start+min(b,length))))
         # Close gaps shorter than an attack+release; no overlapping envelopes.
         gap = duck["attack_ms"]+duck["release_ms"]
         speech = merge(speech, gap)

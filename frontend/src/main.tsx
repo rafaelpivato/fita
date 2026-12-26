@@ -58,7 +58,7 @@ function App(){
     {!session.initialized&&<><label htmlFor="confirmation">Confirm password</label><input id="confirmation" type="password" autoComplete="new-password" minLength={12} maxLength={256} value={confirmation} onChange={e=>setConfirmation(e.target.value)} required/></>}
     <button disabled={busy}>{busy?"Please wait…":session.initialized?"Unlock":"Create workspace"}</button></form>
   </section>:<PlaybackProvider>
-    <section className="hero"><div className="eyebrow">M8 · Local audio processing</div><h1>Studio overview</h1><p>Import videos and authorized audio, prepare source analysis and render compositions through ChatGPT.</p><button disabled={busy} onClick={queue}>Run synthetic smoke test</button></section>
+    <section className="hero"><div className="eyebrow">M9 · Advanced editorial tools</div><h1>Studio overview</h1><p>Import videos and authorized audio, prepare source analysis and render compositions through ChatGPT.</p><button disabled={busy} onClick={queue}>Run synthetic smoke test</button></section>
     <Workspace csrf={session.csrf}/>
     <div className="layout"><div>{status&&<ProcessingSettings csrf={session.csrf} processing={status.processing}/>}<StoragePanel csrf={session.csrf}/></div><JobHistory csrf={session.csrf}/></div>
   </PlaybackProvider>}

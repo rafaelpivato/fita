@@ -186,3 +186,82 @@ class AudioRenderTests(TransactionTestCase):
             self.assertLess(frequency(samples,431,1.15,1.35),.008)
             self.assertGreater(frequency(samples,431,1.8,2.6),.10)
         self.assertEqual([media.source_path(i).read_bytes() for i in self.ids],self.originals)
+
+    def test_dialogue_continues_across_visual_cuts_and_ducks_music(self):
+        segments = [dict(self.segments[0], end_ms=750), dict(self.segments[1], end_ms=1000),
+                    dict(self.segments[0], end_ms=1250)]
+        cue = {"source_id": self.ids[1], "start_ms": 0, "end_ms": 1000, "output_start_ms": 250}
+        audio = {"dialogue": [cue], "treatment":{"denoise":"off","normalize":True},
+                 "ducking":{"depth_db":15,"attack_ms":10,"release_ms":10},
+                 "background":{"music_id":self.track["id"],"gain_db":-6,"output_end_ms":3000}}
+        edit = media.create_composition(self.project["id"],"Independent narration",segments,audio)
+        self.assertEqual(edit["duration_ms"],3000)
+        self.assertEqual(edit["audio_processing"]["segments"],[])
+        self.assertEqual(len(edit["audio_processing"]["dialogue"]),1)
+        self.assertEqual(edit["audio_processing"]["dialogue"][0]["speech_intervals"],[[0,1000]])
+        for bad in ([dict(cue, output_start_ms=2500)], [cue,dict(cue,output_start_ms=500)],
+                    [dict(cue,start_ms=2000,end_ms=3000)], [dict(cue,fade_in_ms=1000,fade_out_ms=1)]):
+            with self.assertRaises(media.MediaError):
+                media.create_composition(self.project["id"],"Invalid dialogue",segments,dict(audio,dialogue=bad))
+        for mode in ("preview","export"):
+            receipt=media.queue_rendition(edit["id"],mode)
+            profile=receipt["profile"]
+            self.assertEqual(profile["audio"]["processing"]["ducking"]["output_speech_intervals"],[[250,1250]])
+            self.assertEqual(profile["audio"]["dialogue"][0]["output_start_sample"],12000)
+            jobs.process_job.call_local(receipt["id"])
+            job=Job.objects.get(pk=receipt["id"])
+            self.assertEqual(job.state,Job.State.SUCCEEDED,job.error)
+            samples=pcm(["-i",str(jobs.artifact_dir(job.id)/(mode+".mp4"))])
+            self.assertGreater(frequency(samples,431,.5,.7),.10)
+            self.assertGreater(frequency(samples,431,.85,1.15),.10)
+            self.assertLess(frequency(samples,431,.05,.15),.008)
+            self.assertLess(frequency(samples,431,1.5,1.65),.008)
+            self.assertGreater(frequency(samples,997,1.5,1.65),frequency(samples,997,.5,.7)*4)
+        self.assertEqual([media.source_path(i).read_bytes() for i in self.ids],self.originals)
+        blank=media.create_composition(self.project["id"],"Silent video",segments,{"dialogue":[]})
+        receipt=media.queue_rendition(blank["id"])
+        jobs.process_job.call_local(receipt["id"])
+        job=Job.objects.get(pk=receipt["id"])
+        self.assertEqual(job.state,Job.State.SUCCEEDED,job.error)
+        audio_stream=subprocess.check_output(["ffprobe","-v","error","-select_streams","a","-show_entries","stream=index","-of","csv=p=0",str(jobs.artifact_dir(job.id)/"preview.mp4")])
+        self.assertFalse(audio_stream.strip())
+
+    def test_ramp_render_reuses_frozen_evidence(self):
+        segment = dict(self.segments[0], speed_ramp={"start":.5,"end":2,"steps":2},
+                       freeze_ms=500, captions=[{"start_ms":0,"end_ms":1500,"text":"Ramp"}])
+        audio = {"treatment":{"denoise":"off","normalize":True},"ducking":{"depth_db":12}}
+        edit=media.create_composition(self.project["id"],"Ramp",[segment],audio)
+        self.assertEqual(edit["duration_ms"],3000)
+        self.assertEqual(len(edit["segments"]),1)
+        for mode in ("preview","export"):
+            receipt=media.queue_rendition(edit["id"],mode)
+            profile=receipt["profile"]
+            self.assertEqual(len(profile["timeline"]),2)
+            self.assertEqual(profile["audio"]["output_samples"],144000)
+            self.assertEqual(profile["audio"]["processing"]["ducking"]["output_speech_intervals"],[[0,2000]])
+            jobs.process_job.call_local(receipt["id"])
+            job=Job.objects.get(pk=receipt["id"])
+            self.assertEqual(job.state,Job.State.SUCCEEDED,job.error)
+            samples=pcm(["-i",str(jobs.artifact_dir(job.id)/(mode+".mp4"))])
+            self.assertGreater(frequency(samples,431,.5,1.1),.035)
+            self.assertLess(frequency(samples,431,2.6,2.9),.008)
+
+    def test_dissolve_slide_and_independent_audio_fade(self):
+        segments=[dict(self.segments[0],transition_out={"type":"dissolve","duration_ms":500}),
+                  dict(self.segments[1],transition_out={"type":"slide_left","duration_ms":500},audio_fade_in_ms=500),
+                  dict(self.segments[0],audio_fade_out_ms=500)]
+        audio={"treatment":{"denoise":"off"},"ducking":{"depth_db":12}}
+        edit=media.create_composition(self.project["id"],"Transitions",segments,audio)
+        self.assertEqual(edit["duration_ms"],5000)
+        for mode in ("preview","export"):
+            receipt=media.queue_rendition(edit["id"],mode)
+            p=receipt["profile"]
+            self.assertEqual(p["output_frames"],p["fps"]*5)
+            self.assertEqual(p["audio"]["output_samples"],240000)
+            self.assertEqual(p["timeline"][1]["transition_in_frames"],p["fps"]//2)
+            jobs.process_job.call_local(receipt["id"])
+            job=Job.objects.get(pk=receipt["id"])
+            self.assertEqual(job.state,Job.State.SUCCEEDED,job.error)
+            samples=pcm(["-i",str(jobs.artifact_dir(job.id)/(mode+".mp4"))])
+            self.assertAlmostEqual(len(samples)/48000,5,delta=.04)
+            self.assertGreater(frequency(samples,431,2.1,2.4),.1)

@@ -10,7 +10,7 @@ from pathlib import Path
 from django.conf import settings
 from django.db import transaction
 
-from . import editorial, music, configuration, execution
+from . import editorial, music, configuration, execution, visual
 from .models import Collection, Project, SourceAsset, Composition, EditVersion, Rendition, Job
 
 
@@ -58,7 +58,7 @@ def source_data(row):
 
 def edit_data(row):
     return {"id": str(row.id), "composition_id": str(row.composition_id), "number": row.number,
-            "duration_ms": row.duration_ms, "segments": row.segments, "audio": row.audio, "audio_processing": row.audio_processing, "renditions": [{k: j[k] for k in ("id","kind","state","error","progress","stage","cancel_requested","artifacts_purged")} for j in edit_renditions(row.id)]}
+            "duration_ms": row.duration_ms, "segments": row.segments, "audio": row.audio, "audio_processing": row.audio_processing, "video": row.video, "renditions": [{k: j[k] for k in ("id","kind","state","error","progress","stage","cancel_requested","artifacts_purged")} for j in edit_renditions(row.id)]}
 
 
 def edit_renditions(edit_id):
@@ -213,7 +213,7 @@ def validate_segments(project_id, segments):
     duration = 0
     preview_fps = configuration.processing()["preview_fps"]
     for segment in segments:
-        if not isinstance(segment, dict) or not {"source_id", "start_ms", "end_ms"} <= set(segment) or set(segment) - {"source_id", "start_ms", "end_ms", "fade_in_ms", "fade_out_ms", "zoom_start", "zoom_end", "captions", "analysis_id", "source_gain_db", "audio_treatment", "speed", "freeze_ms"}:
+        if not isinstance(segment, dict) or not {"source_id", "start_ms", "end_ms"} <= set(segment) or set(segment) - {"source_id", "start_ms", "end_ms", "fade_in_ms", "fade_out_ms", "zoom_start", "zoom_end", "captions", "analysis_id", "source_gain_db", "audio_treatment", "speed", "freeze_ms", "speed_ramp", "crop", "focus", "color", "transition_out", "audio_fade_in_ms", "audio_fade_out_ms"}:
             raise MediaError("Each segment requires source_id, start_ms and end_ms")
         source = _get(SourceAsset, segment["source_id"])
         begin, end = segment["start_ms"], segment["end_ms"]
@@ -223,42 +223,54 @@ def validate_segments(project_id, segments):
             raise MediaError("Segment requires integer milliseconds within the source duration")
         # A preview must be long enough to contain at least one output frame.
         normalized = {"source_id": str(source.id), "start_ms": begin, "end_ms": end,
-                      **editorial.validate_effects(segment, source)}
-        if editorial.moving_ms(normalized) < math.ceil(1000 / preview_fps):
+                      **editorial.validate_effects(segment, source), **visual.segment_options(segment)}
+        if any(editorial.moving_ms(piece) < math.ceil(1000 / preview_fps) for piece in editorial.ramp_pieces(normalized)):
             raise MediaError("Moving segment is shorter than one preview frame")
         duration += editorial.segment_duration_ms(normalized)
         validated.append(normalized)
+    if sum(len(editorial.ramp_pieces(s)) for s in validated) > 48:
+        raise MediaError("Composition exceeds 48 internal playback pieces")
     if sum(len(s.get("captions", [])) for s in validated) > 100:
         raise MediaError("Composition exceeds 100 captions")
+    if sum(len(c.get("word_timings",[])) for s in validated for c in s.get("captions",[]))>300:
+        raise MediaError("Composition exceeds 300 caption word timings")
+    # Bound the amount of source playback as well as the shorter overlap result.
+    overlap = editorial.transition_overlap(validated)
     if duration > settings.MAX_COMPOSITION_MS:
         raise MediaError("Composition exceeds the duration limit")
-    return validated, duration
+    if overlap:
+        # Fail early at the configured preview/export rates, before queuing.
+        for fps in {preview_fps, configuration.processing()["export_fps"]}:
+            editorial.plan(validated,fps)
+    return validated, duration-overlap
 
 
 @transaction.atomic
-def create_composition(project_id, name, segments, audio=None):
+def create_composition(project_id, name, segments, audio=None, video=None):
     project = _get(Project, project_id)
     normalized, duration = validate_segments(project.id, segments)
-    audio_recipe = music.validate({} if audio is None else audio, duration)
+    audio_recipe = music.validate({} if audio is None else audio, duration, project.id)
     from .audio_processing import freeze
     processing = freeze(normalized, audio_recipe)
+    video_recipe = visual.validate({} if video is None else video, duration)
     composition = Composition.objects.create(project=project, name=_name(name))
     version = EditVersion.objects.create(composition=composition, number=1, segments=normalized, duration_ms=duration,
-                                         audio=audio_recipe, audio_processing=processing)
+                                         audio=audio_recipe, audio_processing=processing, video=video_recipe)
     return edit_data(version)
 
 
 @transaction.atomic
-def revise_composition(composition_id, segments, audio=None):
+def revise_composition(composition_id, segments, audio=None, video=None):
     composition = _get(Composition, composition_id)
     normalized, duration = validate_segments(composition.project_id, segments)
     latest = composition.versions.order_by("-number").first()
     number = latest.number if latest else 0
-    audio_recipe = music.validate((latest.audio if latest else {}) if audio is None else audio, duration)
+    audio_recipe = music.validate((latest.audio if latest else {}) if audio is None else audio, duration, composition.project_id)
     from .audio_processing import freeze
+    video_recipe = visual.validate((latest.video if latest else {}) if video is None else video, duration)
     version = EditVersion.objects.create(composition=composition, number=number + 1,
                                          segments=normalized, duration_ms=duration, audio=audio_recipe,
-                                         audio_processing=freeze(normalized, audio_recipe))
+                                         audio_processing=freeze(normalized, audio_recipe), video=video_recipe)
     return edit_data(version)
 
 
@@ -278,11 +290,12 @@ def queue_rendition(edit_id, mode="preview"):
     processing = configuration.processing()
     profile = {key: processing[f"{mode}_{key}"] for key in ("width", "height", "fps")}
     profile.update(mode=mode, **editorial.plan(edit.segments, profile["fps"]))
-    if edit.audio or edit.audio_processing or any(set(segment) & {"source_gain_db", "speed", "freeze_ms"} for segment in edit.segments):
+    visual.prepare(profile, edit.video)
+    if edit.audio or edit.audio_processing or any(set(segment) & {"source_gain_db", "speed", "freeze_ms", "speed_ramp", "transition_out", "audio_fade_in_ms", "audio_fade_out_ms"} for segment in edit.segments):
         profile["audio"] = music.plan(edit.audio or {"source_gain_db": 0}, profile["output_frames"], profile["fps"])
     if edit.audio_processing:
         from .audio_processing import rendition_plan
-        profile["audio"]["processing"] = rendition_plan(edit.audio_processing, profile["timeline"], profile["fps"])
+        profile["audio"]["processing"] = rendition_plan(edit.audio_processing, profile["timeline"], profile["fps"], profile["audio"].get("dialogue"))
     rendition = Rendition.objects.create(edit=edit, profile=profile)
     job = Job.objects.create(kind=f"composition_{mode}", rendition=rendition)
     from .jobs import process_job, serialize
@@ -298,8 +311,8 @@ def render_preview(job):
     width, height, fps = [int(profile[k]) for k in ("width", "height", "fps")]
     segments = profile["timeline"]
     sources = [_get(SourceAsset, s["source_id"]) for s in segments]
-    has_audio = any(source.has_audio for source in sources)
     audio_plan = profile.get("audio", {})
+    has_audio = "dialogue" not in audio_plan and any(source.has_audio for source in sources)
     target = artifact_dir(job.id)
     target.mkdir(parents=True, exist_ok=True, mode=0o700)
     mode = "export" if job.kind == "composition_export" else "preview"
@@ -307,6 +320,7 @@ def render_preview(job):
     subtitle = target / "captions.ass"
     args = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-nostdin", "-filter_complex_threads", "1"]
     filters, labels = [], []
+    has_transitions = any(s.get("transition_out") for s in segments)
     for i, (segment, source) in enumerate(zip(segments, sources)):
         start = f'{segment["start_ms"]/1000:.3f}'
         duration = f'{(segment["end_ms"]-segment["start_ms"])/1000:.3f}'
@@ -339,15 +353,17 @@ def render_preview(job):
         if fade_out:
             effects += f",fade=t=out:s={max(0,count-fade_out-1)}:n={fade_out}"
         audio_effects = ""
-        if fade_in:
-            audio_effects += f",afade=t=in:st=0:d={fade_in/fps:.9f}"
-        if fade_out:
-            audio_effects += f",afade=t=out:st={(count-fade_out)/fps:.9f}:d={fade_out/fps:.9f}"
+        audio_in = min(count/fps,segment.get("audio_fade_in_ms",fade_in/fps*1000)/1000)
+        audio_out = max(0,min(count/fps-audio_in,segment.get("audio_fade_out_ms",fade_out/fps*1000)/1000))
+        if audio_in:
+            audio_effects += f",afade=t=in:st=0:d={audio_in:.9f}"
+        if audio_out:
+            audio_effects += f",afade=t=out:st={count/fps-audio_out:.9f}:d={audio_out:.9f}"
+        transition_format = f",format=yuv444p,settb=1/{fps},setpts=N,fps={fps}" if has_transitions else ""
         filters.append(f"[{i}:V:0]trim=duration={duration},setpts={video_pts},"
-                       f"scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2,"
-                       f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps}:start_time=0,"
+                       f"{visual.geometry(segment,profile.get('video',{}),width,height)},setsar=1,fps={fps}:start_time=0,"
                        f"tpad=stop_mode=clone:stop_duration={moving_duration},trim=end_frame={moving_count},"
-                       f"setpts=N/({fps}*TB),format=yuv420p{zoom_effect}{freeze_effect}{effects}[v{i}]")
+                       f"setpts=N/({fps}*TB),format=yuv420p{visual.grade(segment)}{zoom_effect}{freeze_effect}{effects}{transition_format}[v{i}]")
         labels.append(f"[v{i}]")
         if has_audio:
             if source.has_audio:
@@ -366,7 +382,11 @@ def render_preview(job):
     captions = bool(profile.get("caption_timeline"))
     video_label = "joinedv"
     audio_label = "joined_audio" if audio_plan else "outa"
-    filters.append("".join(labels) + f"concat=n={len(segments)}:v=1:a={int(has_audio)}[{video_label}]" + (f"[{audio_label}]" if has_audio else ""))
+    if has_transitions:
+        from .transitions import join
+        join(filters,segments,fps,has_audio,video_label,audio_label)
+    else:
+        filters.append("".join(labels) + f"concat=n={len(segments)}:v=1:a={int(has_audio)}[{video_label}]" + (f"[{audio_label}]" if has_audio else ""))
     final_audio = music.mix(args, filters, audio_plan, has_audio, len(segments))
     # Re-anchor the joined video to the canonical output frame clock.
     # Audio padding and concat timestamps must never shorten the last frame.

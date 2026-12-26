@@ -85,8 +85,8 @@ Native tracking: [GitHub milestones](https://github.com/rafaelpivato/fita/milest
 **Acceptance:** preview and export real or diagnostic multi-source compositions with audibly reduced background noise, consistent speech levels, and music that lowers during speech and recovers smoothly, without overwriting the original or corrupting synchronization.
 
 ## M9 — Advanced Editorial Tools
-- Support immutable segment speed changes, slow motion, freeze frames and speed ramps with explicit, reliable source-to-output time mapping.
-- Add aspect-ratio and crop controls, including optional subject-aware reframing for portrait or landscape delivery, with manual override; no identity recognition required.
+- Support immutable segment speed changes, slow motion, freeze frames and speed ramps with explicit, reliable source-to-output time mapping (bounded stepped ramps in M9).
+- Add aspect-ratio and crop controls, including optional evidence-based static subject framing suggestions for portrait or landscape delivery, with manual override; no face tracking or identity recognition required.
 - Expand caption styling, positioning, word emphasis and useful text animation/overlays with readable mobile defaults.
 - Add independent audio/video transitions and J/L cuts for natural speech over visual inserts; expand practical visual transitions and per-segment color/exposure, contrast, saturation, temperature and sharpness controls.
 - Keep the recipe, analysis, preview/export and MCP contracts explicit and deterministic. Validate sync, frame timing and backwards compatibility before the interface redesign.
