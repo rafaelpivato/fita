@@ -93,10 +93,13 @@ Native tracking: [GitHub milestones](https://github.com/rafaelpivato/fita/milest
 
 **Acceptance:** produce and revise a multi-source social-media edit with controlled framing, speed, speech-over-insert transitions, legible caption styling and basic visual correction through MCP, then preview/export it with correct timing.
 
-## M10 — Workspace & Editor Interface
-- Replace the single long scrolling workspace with distinct, navigable views for collections/projects, source/media library, music, analysis, jobs/settings and composition editing.
-- Build an editor workspace with a prominent player, composition/version selection, a practical visual timeline for ordered video segments and independently placed audio cues, and clear inspection/editing of relevant properties.
-- Support visual selection and review of source highlights, direct controls for the M7–M9 capabilities, and preview/export progress without losing the current editing context.
-- Prioritize a responsive phone/Chromebook-friendly layout, accessible labels and state indicators that do not rely solely on color. Preserve the MCP-first agent-assisted editing workflow, immutable originals and version history.
+## M10 — Project review and GPT editing via MCP
 
-**Acceptance:** Rafael can navigate and edit a real project from a phone or Chromebook without the monolithic page, review agent-generated edits, inspect/revise segment and audio cue timing, and play/export an exact version using a clear, responsive workspace.
+- Projects bring together originals, compositions, immutable versions, previews and exports. The latest edit appears first. Library, Activity and Settings have their own screens.
+- GPT interprets editing requests using local evidence. Follow-up changes create new versions within the existing composition. An independent video starts a separate composition.
+- Open the exact version from the private MCP review link. Keep playback pinned while another version renders. Inspect the saved source cuts, effects, captions, dialogue and music through a read-only seekable sequence.
+- Support phone and Chromebook navigation with keyboard controls, labels, focus indicators and explicit status text. Keep original media immutable, local rendering intact and job recovery accessible.
+
+Manual timeline authoring and embedded AI are outside this milestone. Keep all delivery PRs on [M10](https://github.com/rafaelpivato/fita/milestone/11) and reference [#14](https://github.com/rafaelpivato/fita/issues/14).
+
+**Acceptance** — Open the HELLO Remix link, inspect the second greeting, request a mix change in ChatGPT, review the next version and download the final MP4 while retaining the earlier preview. Repeat with legacy compositions and verify the flow from a phone and a Chromebook.
