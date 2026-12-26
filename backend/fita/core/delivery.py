@@ -103,7 +103,7 @@ def _repetitions(runs):
 
 
 def inspect(analysis_id, start_ms=0, end_ms=None, take_gap_ms=800):
-    from .analysis import successful, AnalysisError
+    from .analysis import successful, AnalysisError, language_selection
     row = successful(analysis_id)
     duration = row.source.duration_ms
     if (type(start_ms) is not int or not 0 <= start_ms < duration
@@ -170,7 +170,8 @@ def inspect(analysis_id, start_ms=0, end_ms=None, take_gap_ms=800):
     quality = row.result.get("audio_quality") or {}
     repeat_groups = _repetitions(runs)
     return {"analysis_id": str(row.pk), "source_id": str(row.source_id), "language": language,
-            "language_requested": row.profile.get("transcription_language", "auto"),
+            "language_requested": language_selection(row.profile)[0],
+            "language_origin": language_selection(row.profile)[1],
             "transcript_status": transcript.get("status", "unavailable"),
             "window": {"start_ms": start_ms, "end_ms": end, "source_duration_ms": duration,
                        "next_start_ms": end if end < duration else None},

@@ -26,13 +26,26 @@ class AnalysisError(ValueError):
     pass
 
 
-def analysis_profile(language="auto"):
+def analysis_profile(language="auto", language_origin="project"):
     from .transcribe import normalize_language
     language = normalize_language(language)
     processing = configuration.processing()
     return {**settings.ANALYSIS, **{f"preview_{k}": processing[f"analysis_{k}"] for k in ("width","height","fps")},
-            "pipeline": PIPELINE, "word_timestamps": True, "transcription_language": language, "intelligence": intelligence.profile(),
+            "pipeline": PIPELINE, "word_timestamps": True, "transcription_language": language, "transcription_language_origin": language_origin,
+            "intelligence": intelligence.profile(),
             "audio_quality": {"version":audio_processing.VERSION}}
+
+
+def language_selection(profile):
+    """Resolve the immutable selected language and its provenance.
+
+    Before project preferences existed, explicit pt/en values were video
+    overrides. Legacy auto profiles are indistinguishable from explicit auto
+    overrides and follow the project on the next new analysis.
+    """
+    language = profile.get("transcription_language", "auto")
+    origin = profile.get("transcription_language_origin", "project" if language == "auto" else "source")
+    return language, origin
 
 
 @transaction.atomic
@@ -40,14 +53,19 @@ def queue_analysis(source_id, *, initial=False, language=None):
     source = media._get(SourceAsset, source_id)
     latest = source.analyses.order_by("-number").first()
     from .transcribe import normalize_language
-    previous_language = latest.profile.get("transcription_language", "auto") if latest else "auto"
-    selected_language = normalize_language(language) if language is not None else previous_language
+    previous_language, previous_origin = language_selection(latest.profile if latest else {})
+    if language == "project" or (language is None and previous_origin == "project"):
+        selected_language, selected_origin = source.project.transcription_language, "project"
+    elif language is None:
+        selected_language, selected_origin = previous_language, "source"
+    else:
+        selected_language, selected_origin = normalize_language(language), "source"
     if latest and (initial or latest.job.state in (Job.State.QUEUED, Job.State.RUNNING)):
-        if language is not None and selected_language != previous_language:
+        if language is not None and (selected_language, selected_origin) != (previous_language, previous_origin):
             raise AnalysisError("Analysis already queued or running; cancel or wait before changing the language")
         return summary(latest)
     version = AssetAnalysis.objects.create(source=source, number=latest.number+1 if latest else 1,
-                                           profile=analysis_profile(selected_language))
+                                           profile=analysis_profile(selected_language, selected_origin))
     job = Job.objects.create(kind="source_analysis", analysis=version)
     from .jobs import process_job
     transaction.on_commit(lambda: process_job(str(job.id)), robust=True)
@@ -80,7 +98,8 @@ def summary(row):
             "profile": row.profile, "created_at": row.created_at.isoformat(),
             "transcript_count": len(result.get("transcript", {}).get("segments", [])),
             "language": result.get("transcript", {}).get("language"),
-            "language_requested": row.profile.get("transcription_language", "auto"),
+            "language_requested": language_selection(row.profile)[0],
+            "language_origin": language_selection(row.profile)[1],
             "transcription_status": result.get("transcript", {}).get("status"),
             "silence_count": len(result.get("silences", [])), "scene_count": len(result.get("scenes", [])),
             "frames": result.get("frames", []), "intelligence": intelligence.summarize(result.get("intelligence")),
@@ -120,7 +139,8 @@ def transcript_page(analysis_id, offset=0, limit=50):
     segments = transcript["segments"]
     has_words = any(segment.get("words") for segment in segments)
     return {"analysis_id": str(row.id), "language": transcript.get("language"),
-            "language_requested": row.profile.get("transcription_language", "auto"), "status": transcript["status"],
+            "language_requested": language_selection(row.profile)[0],
+            "language_origin": language_selection(row.profile)[1], "status": transcript["status"],
             "word_timing": "estimated" if has_words else "unavailable",
             "word_alignment": "faster-whisper" if has_words else None,
             "offset": offset, "total": len(segments), "segments": segments[offset:offset+limit],

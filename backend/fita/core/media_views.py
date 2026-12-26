@@ -38,7 +38,8 @@ def projects(request):
         return JsonResponse({"projects": media.projects(limit=None)})
     try:
         payload = _body(request)
-        return JsonResponse(media.create_project(payload.get("collection_id"), payload.get("name")), status=201)
+        return JsonResponse(media.create_project(payload.get("collection_id"), payload.get("name"),
+                                                 payload.get("transcription_language", "auto")), status=201)
     except media.MediaError as exc:
         return _error(exc)
 

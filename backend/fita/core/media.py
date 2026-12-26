@@ -43,7 +43,8 @@ def collection_data(row):
 
 
 def project_data(row):
-    return {"id": str(row.id), "collection_id": str(row.collection_id), "name": row.name}
+    return {"id": str(row.id), "collection_id": str(row.collection_id), "name": row.name,
+            "transcription_language": row.transcription_language}
 
 
 def source_data(row):
@@ -95,8 +96,17 @@ def create_collection(name):
     return collection_data(Collection.objects.create(name=_name(name)))
 
 
-def create_project(collection_id, name):
-    return project_data(Project.objects.create(collection=_get(Collection, collection_id), name=_name(name)))
+def _project_language(value):
+    from .transcribe import normalize_language
+    try:
+        return normalize_language(value)
+    except ValueError as exc:
+        raise MediaError(str(exc)) from None
+
+
+def create_project(collection_id, name, transcription_language="auto"):
+    return project_data(Project.objects.create(collection=_get(Collection, collection_id), name=_name(name),
+                                               transcription_language=_project_language(transcription_language)))
 
 
 @transaction.atomic
@@ -108,13 +118,15 @@ def rename_collection(collection_id, name):
 
 
 @transaction.atomic
-def update_project(project_id, name=None, collection_id=None):
+def update_project(project_id, name=None, collection_id=None, transcription_language=None):
     row = _get(Project, project_id)
     if name is not None:
         row.name = _name(name)
     if collection_id is not None:
         row.collection = _get(Collection, collection_id)
-    row.save(update_fields=["name", "collection"])
+    if transcription_language is not None:
+        row.transcription_language = _project_language(transcription_language)
+    row.save(update_fields=["name", "collection", "transcription_language"])
     return project_data(row)
 
 

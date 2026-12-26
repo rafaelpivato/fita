@@ -570,13 +570,26 @@ music and no retained edit refers to it.
 ### Speech delivery review through MCP
 
 Fita keeps local multilingual Whisper automatic language detection by default.
-If the language was misidentified, explicitly request a new immutable analysis
-with `retry_source_analysis(source_id, language="pt")` (including Brazilian
-Portuguese), `"en"`, or `"auto"`. Omission preserves the previous selection;
-an active analysis cannot change language in place. Earlier analyses and edit
-recipes remain valid. The selected language and recognized language are reported
-separately. This is language selection, not translation or a guarantee of
-recognition accuracy for accents or background noise.
+Each project has a `transcription_language` preference: `auto`, `pt`
+(Brazilian Portuguese), or `en`. All existing projects initially default to
+`auto`. Choose this when creating a project or in **Projects → Manage**;
+MCP `create_project` and `update_project` accept the same field. New uploads,
+linked originals and new analyses without a video override capture the
+project's current setting.
+
+If a particular recording needs a different language, request a new immutable
+analysis with `retry_source_analysis(source_id, language="pt")`, `"en"`,
+or `"auto"`. This sets a per-video override that persists on subsequent new
+analyses when language is omitted. Use `language="project"` to remove the
+override and resume inheritance. An active analysis cannot change language or
+override mode in place; retrying the same failed job preserves its captured
+profile. Changing a project setting never rewrites old results, queued
+profiles or existing edits. Responses expose the requested language,
+recognized language and whether the setting came from the project or video.
+Legacy explicit pt/en profiles remain overrides; old auto profiles without
+provenance follow the project on their next new analysis. This is language
+selection, not translation or a guarantee of recognition accuracy for
+accents or background noise.
 
 For short talking-head videos with multiple attempts:
 
