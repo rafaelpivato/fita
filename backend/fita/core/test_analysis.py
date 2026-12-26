@@ -1,4 +1,5 @@
 import hashlib
+import os
 import subprocess
 import tempfile
 from pathlib import Path
@@ -49,6 +50,13 @@ class AnalysisTests(TransactionTestCase):
         self.assertEqual(row.job.state, Job.State.SUCCEEDED, row.job.error)
         result = analysis.read_analysis(row.id)
         self.assertEqual(result["transcript"]["status"], "silent_audio")
+        self.assertEqual(result["intelligence"]["detectors"]["motion"]["state"], "completed")
+        self.assertGreater(result["intelligence"]["detectors"]["motion"]["samples"], 0)
+        self.assertEqual(result["intelligence"]["highlight_count"], 0)
+        if os.environ.get("FITA_TEST_VISION_MODELS") == "1":
+            for kind in ("face", "pose"):
+                self.assertEqual(result["intelligence"]["detectors"][kind]["state"], "completed")
+                self.assertGreater(result["intelligence"]["detectors"][kind]["samples"], 0)
         self.assertEqual(result["metadata"]["sha256"], hashlib.sha256(self.data).hexdigest())
         self.assertEqual(result["silences"], [{"start_ms": 0, "end_ms": 2000}])
         self.assertTrue(any(abs(x["timestamp_ms"]-1000)<=250 for x in result["scenes"]), result["scenes"])
@@ -135,7 +143,12 @@ class AnalysisTests(TransactionTestCase):
                 return response.json()["result"]
             self.assertEqual(client.post("/", json={"jsonrpc":"2.0", "id":1, "method":"tools/list"}).status_code, 401)
             rpc("initialize", {"protocolVersion":"2025-06-18", "capabilities":{}, "clientInfo":{"name":"test","version":"1"}})
-            self.assertIn("get_source_frame", [tool["name"] for tool in rpc("tools/list")["tools"]])
+            tools = [tool["name"] for tool in rpc("tools/list")["tools"]]
+            for name in ("get_source_frame","list_source_events","list_project_highlights","queue_music_analysis",
+                         "inspect_music_analysis","read_music_beats","suggest_highlight_montage"):
+                self.assertIn(name,tools)
+            events = rpc("tools/call", {"name":"list_source_events","arguments":{"analysis_id":str(row.id),"limit":2}})
+            self.assertFalse(events.get("isError",False),events)
             result = rpc("tools/call", {"name":"read_source_analysis", "arguments":{"analysis_id":str(row.id)}})
             self.assertFalse(result.get("isError", False), result)
             image = rpc("tools/call", {"name":"get_source_frame", "arguments":{"analysis_id":str(row.id), "frame_index":0}})

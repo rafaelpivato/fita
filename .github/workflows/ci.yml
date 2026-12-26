@@ -14,14 +14,20 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: backend/requirements-dev.txt
-      - run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-dejavu-core
+          cache-dependency-path: |
+            backend/requirements.txt
+            backend/requirements-dev.txt
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-dejavu-core libgl1 libglib2.0-0 libportaudio2
       - run: pip install -r backend/requirements-dev.txt
+      - run: python -m fita.core.model_assets "$RUNNER_TEMP/fita-models"
+        working-directory: backend
       - run: python manage.py check && python manage.py makemigrations --check --dry-run && python manage.py test
         working-directory: backend
         env:
           FITA_DATA_DIR: ${{ runner.temp }}/fita-test
           FITA_SECURE_COOKIES: "0"
+          FITA_VISION_MODELS_DIR: ${{ runner.temp }}/fita-models
+          FITA_TEST_VISION_MODELS: "1"
   frontend:
     runs-on: ubuntu-latest
     steps:

@@ -8,7 +8,7 @@ import uuid
 from pathlib import Path
 
 from django.conf import settings
-from django.db import IntegrityError
+from django.db import IntegrityError, transaction
 
 from .models import MusicAsset
 
@@ -116,6 +116,8 @@ def import_audio(upload, authorized, metadata=None, catalog_key=None, expected_s
     except Exception:
         shutil.rmtree(target.parent, ignore_errors=True)
         raise
+    from .music_analysis import queue
+    transaction.on_commit(lambda: queue(row.id, initial=True), robust=True)
     return data(row)
 
 

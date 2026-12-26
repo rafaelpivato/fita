@@ -105,3 +105,9 @@ ANALYSIS = {
 }
 if ANALYSIS["whisper_model"] not in ("tiny", "base", "small", "medium"):
     raise ValueError("FITA_WHISPER_MODEL must be a multilingual Whisper model: tiny, base, small or medium")
+
+# M7 detector resources are independent from preview/export. Models are
+# provisioned at build/setup; no model downloads occur during inference.
+VISION_MODELS_DIR = Path(os.environ.get("FITA_VISION_MODELS_DIR", "/opt/fita/models"))
+DETECTOR_TIMEOUT = _setting("FITA_DETECTOR_TIMEOUT", 900, 30, 3600)
+DETECTOR_MAX_EVENTS = 160

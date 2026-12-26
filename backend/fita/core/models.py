@@ -21,6 +21,7 @@ class Job(models.Model):
     kind = models.CharField(max_length=32, default="synthetic_smoke")
     rendition = models.OneToOneField("Rendition", on_delete=models.PROTECT, null=True, blank=True, related_name="job")
     analysis = models.OneToOneField("AssetAnalysis", on_delete=models.PROTECT, null=True, blank=True, related_name="job")
+    music_analysis = models.OneToOneField("MusicAnalysis", on_delete=models.PROTECT, null=True, blank=True, related_name="job")
     attempts = models.PositiveSmallIntegerField(default=0)
     progress = models.PositiveSmallIntegerField(default=0)
     stage = models.CharField(max_length=48, default="queued")
@@ -150,3 +151,16 @@ class WorkspaceSettings(models.Model):
     id = models.PositiveSmallIntegerField(primary_key=True, default=1, editable=False)
     processing = models.JSONField(default=dict)
     updated_at = models.DateTimeField(auto_now=True)
+
+
+class MusicAnalysis(models.Model):
+    """Versioned local onset and beat estimates for authorized originals."""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    music = models.ForeignKey(MusicAsset, on_delete=models.PROTECT, related_name="analyses")
+    number = models.PositiveIntegerField()
+    profile = models.JSONField()
+    result = models.JSONField(default=dict)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["music", "number"], name="unique_music_analysis")]

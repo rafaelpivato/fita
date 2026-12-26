@@ -14,12 +14,12 @@ import sys
 from django.conf import settings
 from django.db import transaction
 
-from . import media, configuration, execution
+from . import media, configuration, execution, intelligence
 from .models import AssetAnalysis, Job, SourceAsset
 
 
 logger = logging.getLogger(__name__)
-PIPELINE = 3
+PIPELINE = 4
 
 
 class AnalysisError(ValueError):
@@ -29,7 +29,7 @@ class AnalysisError(ValueError):
 def analysis_profile():
     processing = configuration.processing()
     return {**settings.ANALYSIS, **{f"preview_{k}": processing[f"analysis_{k}"] for k in ("width","height","fps")},
-            "pipeline": PIPELINE}
+            "pipeline": PIPELINE, "intelligence": intelligence.profile()}
 
 
 @transaction.atomic
@@ -71,7 +71,7 @@ def summary(row):
             "language": result.get("transcript", {}).get("language"),
             "transcription_status": result.get("transcript", {}).get("status"),
             "silence_count": len(result.get("silences", [])), "scene_count": len(result.get("scenes", [])),
-            "frames": result.get("frames", [])}
+            "frames": result.get("frames", []), "intelligence": intelligence.summarize(result.get("intelligence"))}
 
 
 def inspect(source_id):
@@ -173,7 +173,7 @@ def transcribe(audio, output, profile, duration):
         execution.run([sys.executable, "-m", "fita.core.transcribe", str(audio), str(output), str(cache),
                         profile["whisper_model"], str(profile["cpu_threads"]), str(duration)],
                        check=True, timeout=profile["transcription_timeout"],
-                       stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, progress=("transcribing",78,95,None))
+                       stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, progress=("transcribing",51,72,None))
         result = json.loads(output.read_text(encoding="utf-8"))
     except subprocess.CalledProcessError as exc:
         stderr = (exc.stderr or b"").decode(errors="replace")
@@ -216,35 +216,27 @@ def render_analysis(job):
         run_ffmpeg([*media.INPUT_OPTIONS, "-i", str(original), "-map", "0:V:0", "-map", "0:a:0?",
                     "-vf", f"fps={fps},scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1",
                     "-t", str(source.duration_ms/1000), "-c:v", "libx264", "-preset", "ultrafast",
-                    "-threads", "1", "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", str(preview)], timeout, ("analysis_preview",5,35,duration))
-        execution.checkpoint("counting_frames",35)
+                    "-threads", "1", "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", str(preview)], timeout, ("analysis_preview",5,25,duration))
+        execution.checkpoint("counting_frames",25)
         count_result = execution.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-count_frames",
                                        "-show_entries", "stream=nb_read_frames", "-of", "csv=p=0", str(preview)],
                                       check=True, capture_output=True, timeout=timeout)
         frame_count = int(count_result.stdout.strip())
         scene_log = run_ffmpeg(["-i", str(preview), "-vf", f"select=gt(scene\\,{p['scene_threshold']}),showinfo",
-                                "-an", "-f", "null", "-"], timeout, ("detecting_scenes",40,52,duration)).stderr.decode(errors="replace")
+                                "-an", "-f", "null", "-"], timeout, ("detecting_scenes",30,40,duration)).stderr.decode(errors="replace")
         scenes = sorted({milliseconds(x, source.duration_ms) for x in
                   re.findall(r"pts_time:\s*([\d.]+)", scene_log) if milliseconds(x, source.duration_ms) > 0})
-        indices = selected_frames(frame_count, fps, scenes, p["max_frames"])
-        # Produce image artifacts with an exact preview frame index (not a guessed seek time).
-        select = "+".join(f"eq(n\\,{x})" for x in indices)
-        run_ffmpeg(["-i", str(preview), "-vf", f"select={select}", "-fps_mode", "vfr", "-an",
-                    "-threads", "1", "-start_number", "0", str(staging / "frame-%03d.png")], timeout, ("extracting_frames",52,65,None))
-        frames = [{"index": i, "preview_frame": n, "timestamp_ms": min(source.duration_ms-1, round(n*1000/fps))}
-                  for i, n in enumerate(indices)]
-        if any(not (staging / f"frame-{i:03d}.png").is_file() for i in range(len(frames))):
-            raise AnalysisError("Frame extraction did not produce the expected images")
         # Keep the original audio in the preview, and derive a temporary mono WAV only for analysis.
         silences = []
         transcript = {"status": "no_audio", "language": None, "segments": []}
+        audio = None
         if source.has_audio:
             audio = staging / "audio.wav"
             run_ffmpeg([*media.INPUT_OPTIONS, "-i", str(original), "-map", "0:a:0", "-vn",
-                        "-t", str(source.duration_ms/1000), "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(audio)], timeout, ("extracting_audio",65,73,duration))
+                        "-t", str(source.duration_ms/1000), "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(audio)], timeout, ("extracting_audio",40,47,duration))
             silence_log = run_ffmpeg(["-i", str(audio), "-af",
                                       f"silencedetect=noise={p['silence_db']}dB:d={p['silence_min_ms']/1000}",
-                                      "-f", "null", "-"], timeout, ("detecting_silence",73,78,duration)).stderr.decode(errors="replace")
+                                      "-f", "null", "-"], timeout, ("detecting_silence",47,51,duration)).stderr.decode(errors="replace")
             silences = silence_intervals(silence_log, source.duration_ms, p["silence_min_ms"])
             if silences and silences[0]["start_ms"] == 0 and silences[0]["end_ms"] >= source.duration_ms-40:
                 transcript = {"status": "silent_audio", "language": None, "segments": []}
@@ -252,11 +244,29 @@ def render_analysis(job):
                 output = staging / "transcript.json"
                 transcript = transcribe(audio, output, p, source.duration_ms)
                 output.unlink(missing_ok=True)
+        evidence = intelligence.run_video(row, original, audio, staging) if p.get("intelligence") else None
+        if audio:
             audio.unlink()
+        indices = selected_frames(frame_count, fps, scenes, p["max_frames"])
+        if evidence:
+            # Bound new evidence samples independently of the original uniform budget.
+            extra = {max(0,min(frame_count-1,round(h["peak_ms"]*fps/1000)))
+                     for h in evidence.get("highlights",[])[:24]}
+            indices = sorted(set(indices) | extra)
+        # Produce image artifacts with an exact preview frame index (not a guessed seek time).
+        select = "+".join(f"eq(n\\,{x})" for x in indices)
+        run_ffmpeg(["-i", str(preview), "-vf", f"select={select}", "-fps_mode", "vfr", "-an",
+                    "-threads", "1", "-start_number", "0", str(staging / "frame-%03d.png")], timeout, ("extracting_frames",92,96,None))
+        frames = [{"index": i, "preview_frame": n, "timestamp_ms": min(source.duration_ms-1, round(n*1000/fps))}
+                  for i, n in enumerate(indices)]
+        if any(not (staging / f"frame-{i:03d}.png").is_file() for i in range(len(frames))):
+            raise AnalysisError("Frame extraction did not produce the expected images")
+        if evidence:
+            intelligence.enrich_frames(evidence, frames)
         result = {"metadata": {k: getattr(source, k) for k in ("duration_ms", "width", "height", "has_audio", "size_bytes", "sha256", "mime_type")},
                   "preview": {"width": w, "height": h, "fps": fps, "frames": frame_count},
                   "silences": silences, "scenes": [{"timestamp_ms": x} for x in scenes],
-                  "frames": frames, "transcript": transcript}
+                  "frames": frames, "transcript": transcript, "intelligence": evidence}
         execution.checkpoint("publishing",97)
         shutil.rmtree(final, ignore_errors=True)
         staging.replace(final)

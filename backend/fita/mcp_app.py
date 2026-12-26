@@ -16,7 +16,7 @@ from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.routing import Route, Mount
-from fita.core import jobs, security, media, analysis, editorial, music, catalog, configuration, storage
+from fita.core import jobs, security, media, analysis, editorial, music, catalog, configuration, storage, intelligence, music_analysis
 from typing_extensions import TypedDict, NotRequired
 from pydantic import StrictInt, StrictStr, StrictFloat, StrictBool
 from fita.core.models import Job
@@ -28,7 +28,7 @@ CLIENT, REDIRECT = security.CLIENT, security.REDIRECT
 # access tokens before SDK transport processing. DevStack strips untrusted
 # forwarding headers and does not publish this container's port.
 mcp = FastMCP(
-    "Fita", instructions="Fita M6: manage collections and projects, reuse source originals by reference, set analysis/preview/export profiles, inspect job progress, cancel/retry interrupted jobs and explicitly purge generated outputs; inspect storage. inspect collections/projects, automatic source analysis, transcripts, scenes, silence intervals and timestamped frames; propose silence cuts and captions, create/revise immutable recipes with fades and centered zoom, preview and explicitly export. Search the bundled music catalog and local music library, inspect provenance, import a bundled track only after explicit owner approval, and mix one or multiple sequential background tracks with per-segment source gain and background gain keyframes for speech-aware volume ramps. Upload authorized audio only through the private web UI. Never fetch media from remote URLs. Upload original media through the private web UI. Synthetic smoke tools remain available. Never infer completion from a queue receipt.",
+    "Fita", instructions="Fita M7: use local source motion, face/pose-change, framing, blur and acoustic peak evidence; request versioned reanalysis of older videos; list project highlights, inspect music beats and suggest read-only highlight montages. Scores are heuristic, not emotion or semantic labels. manage collections and projects, reuse source originals by reference, set analysis/preview/export profiles, inspect job progress, cancel/retry interrupted jobs and explicitly purge generated outputs; inspect storage. inspect collections/projects, automatic source analysis, transcripts, scenes, silence intervals and timestamped frames; propose silence cuts and captions, create/revise immutable recipes with fades and centered zoom, preview and explicitly export. Search the bundled music catalog and local music library, inspect provenance, import a bundled track only after explicit owner approval, and mix one or multiple sequential background tracks with per-segment source gain and background gain keyframes for speech-aware volume ramps. Upload authorized audio only through the private web UI. Never fetch media from remote URLs. Upload original media through the private web UI. Synthetic smoke tools remain available. Never infer completion from a queue receipt.",
     streamable_http_path="/", stateless_http=True, json_response=True,
     transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
 )
@@ -36,7 +36,7 @@ mcp = FastMCP(
 @mcp.tool()
 async def fita_status() -> dict:
     """Check the current milestone, processing profile and recent worker jobs (read only)."""
-    return {"milestone":"M6","processing":await sync_to_async(configuration.processing)(),"jobs":await sync_to_async(jobs.list_jobs)()}
+    return {"milestone":"M7","processing":await sync_to_async(configuration.processing)(),"jobs":await sync_to_async(jobs.list_jobs)()}
 
 @mcp.tool()
 async def queue_smoke_job() -> dict:
@@ -53,6 +53,9 @@ class ProcessingPatch(TypedDict, total=False):
     analysis_width: StrictInt
     analysis_height: StrictInt
     analysis_fps: StrictInt
+    analysis_detector_max_side: StrictInt
+    analysis_detector_fps: StrictInt
+    analysis_landmark_fps: StrictInt
     preview_width: StrictInt
     preview_height: StrictInt
     preview_fps: StrictInt
@@ -312,6 +315,46 @@ async def get_source_frame(analysis_id: str, frame_index: StrictInt) -> Image:
 async def retry_source_analysis(source_id: str) -> dict:
     """Queue a new immutable analysis version, or return the currently queued/running version."""
     return await sync_to_async(analysis.queue_analysis)(source_id)
+
+
+
+@mcp.tool()
+async def list_source_events(analysis_id: str, types: list[StrictStr] | None = None,
+        start_ms: StrictInt | None = None, end_ms: StrictInt | None = None,
+        min_score: StrictFloat = 0.0, order: str = "score", offset: StrictInt = 0, limit: StrictInt = 50) -> dict:
+    """Read offline timestamped evidence (subject_motion, camera_motion, facial_change, pose_change, blur, framing, audio_peak). Scores indicate signal strength, not probabilities. Filter by overlapping source interval and use frame_indices with get_source_frame."""
+    return await sync_to_async(intelligence.page)(analysis_id, types, start_ms, end_ms, min_score, order, offset, limit)
+
+
+@mcp.tool()
+async def list_project_highlights(project_id: str, source_ids: list[StrictStr] | None = None, limit: StrictInt = 50) -> dict:
+    """Rank locally detected candidate moments across a project's sources. Returns coverage and exact analysis IDs; reanalyze older sources explicitly."""
+    return await sync_to_async(intelligence.project_highlights)(project_id, source_ids, limit)
+
+
+@mcp.tool()
+async def queue_music_analysis(music_id: str) -> dict:
+    """Queue local onset/beat analysis of an existing authorized library asset; never fetch remote audio. Returns a job receipt."""
+    return await sync_to_async(music_analysis.queue)(music_id)
+
+
+@mcp.tool()
+async def inspect_music_analysis(music_id: str) -> dict:
+    """Inspect versioned beat estimates and their processing status for an authorized music asset."""
+    return await sync_to_async(music_analysis.inspect)(music_id)
+
+
+@mcp.tool()
+async def read_music_beats(analysis_id: str, offset: StrictInt = 0, limit: StrictInt = 100) -> dict:
+    """Read paginated estimated beats and onsets in original-audio milliseconds; tempo may be uncertain; coverage can be partial."""
+    return await sync_to_async(music_analysis.read)(analysis_id, offset, limit)
+
+
+@mcp.tool()
+async def suggest_highlight_montage(project_id: str, source_ids: list[StrictStr] | None = None,
+        target_ms: StrictInt = 10000, clip_ms: StrictInt = 1000, music_id: str | None = None) -> dict:
+    """Propose a read-only sequence of varied evidence-based clips, optionally aligning cut ends to reliable local music beat estimates. Returns existing composition segment schema, evidence and coverage; never creates an edit automatically."""
+    return await sync_to_async(intelligence.suggest)(project_id, source_ids, target_ms, clip_ms, music_id)
 
 
 def base(request):

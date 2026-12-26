@@ -25,9 +25,11 @@ def serialize(job):
             "analysis_id": str(job.analysis_id) if job.analysis_id else None,
             "source_id": str(job.analysis.source_id) if job.analysis_id else None,
             "source_name": job.analysis.source.name if job.analysis_id else None,
+            "music_analysis_id": str(job.music_analysis_id) if job.music_analysis_id else None,
+            "music_id": str(job.music_analysis.music_id) if job.music_analysis_id else None,
             "rendition_id": str(job.rendition_id) if job.rendition_id else None,
             "rendition": {"edit_id": str(job.rendition.edit_id), "profile": job.rendition.profile} if job.rendition_id else None,
-            "profile": job.analysis.profile if job.analysis_id else job.rendition.profile if job.rendition_id else job.profile,
+            "profile": job.analysis.profile if job.analysis_id else job.rendition.profile if job.rendition_id else job.music_analysis.profile if job.music_analysis_id else job.profile,
             "attempts": job.attempts, "error": job.error, "created_at":job.created_at.isoformat(),
             "progress": 100 if job.state == Job.State.SUCCEEDED else job.progress, "stage":job.stage,
             "cancel_requested":job.cancel_requested,
@@ -50,7 +52,7 @@ def list_jobs(offset=0, limit=20):
     from .media import MediaError
     if type(offset) is not int or type(limit) is not int or not 0 <= offset <= 10000 or not 1 <= limit <= 50:
         raise MediaError("Use offset 0–10000 and limit 1–50")
-    rows = Job.objects.select_related("rendition", "analysis__source").annotate(
+    rows = Job.objects.select_related("rendition", "analysis__source", "music_analysis__music").annotate(
         priority=Case(When(state__in=ACTIVE, then=Value(0)), default=Value(1), output_field=IntegerField())
     ).order_by("priority","-created_at","id")
     return [serialize(x) for x in rows[offset:offset+limit]]
@@ -164,13 +166,16 @@ def process_job(identifier):
             execution.checkpoint("preparing", 2)
             # Remove only incomplete artifacts left by the same unsuccessful job.
             _remove_artifacts(identifier)
-            job = Job.objects.select_related("rendition__edit", "analysis__source").get(pk=identifier)
+            job = Job.objects.select_related("rendition__edit", "analysis__source", "music_analysis__music").get(pk=identifier)
             if job.kind in ("composition_preview", "composition_export") and job.rendition_id:
                 from .media import render_preview
                 render_preview(job)
             elif job.kind == "source_analysis" and job.analysis_id:
                 from .analysis import render_analysis
                 render_analysis(job)
+            elif job.kind == "music_analysis" and job.music_analysis_id:
+                from .music_analysis import render
+                render(job)
             elif job.kind == "synthetic_smoke":
                 run_demo(identifier, job.profile or configuration.processing())
             else:
