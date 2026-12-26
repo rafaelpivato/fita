@@ -54,12 +54,27 @@ def frames(ms, fps):
     return (ms * fps + 999) // 1000
 
 
+def nearest_frame(ms, fps):
+    """Quantize absolute timeline time to the nearest frame, ties rounded up."""
+    return (ms * fps + 500) // 1000
+
+
 def plan(segments, fps):
+    # Quantize cumulative cut positions, not each source duration. Rounding
+    # every clip up independently introduces an accumulating delay against
+    # the continuous audio clock. Reserve a frame per remaining segment so
+    # even an export at a lower FPS cannot silently drop a clip.
+    durations = [segment["end_ms"] - segment["start_ms"] for segment in segments]
+    total_frames = max(len(segments), nearest_frame(sum(durations), fps))
     cursor = 0
+    elapsed = 0
     timeline, captions = [], []
-    for segment in segments:
-        count = frames(segment["end_ms"] - segment["start_ms"], fps)
-        timeline.append({**segment, "output_start_frame": cursor, "output_end_frame": cursor + count})
+    for index, (segment, duration) in enumerate(zip(segments, durations)):
+        elapsed += duration
+        remaining = len(segments) - index - 1
+        end_frame = max(cursor + 1, min(nearest_frame(elapsed, fps), total_frames - remaining))
+        count = end_frame - cursor
+        timeline.append({**segment, "output_start_frame": cursor, "output_end_frame": end_frame})
         for caption in segment.get("captions", []):
             a = cursor + frames(caption["start_ms"] - segment["start_ms"], fps)
             b = min(cursor + count, cursor + frames(caption["end_ms"] - segment["start_ms"], fps))
@@ -67,7 +82,8 @@ def plan(segments, fps):
                 captions.append({**caption, "source_id": segment["source_id"],
                                  "output_start_frame": a, "output_end_frame": b})
         cursor += count
-    return {"timeline": timeline, "output_frames": cursor, "caption_timeline": captions}
+    return {"timeline": timeline, "output_frames": cursor, "caption_timeline": captions,
+            "timeline_quantization": "cumulative_nearest_v1"}
 
 
 def suggest(project_id, source_ids, remove_silence=True, include_captions=True,

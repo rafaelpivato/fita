@@ -8,7 +8,7 @@ import uuid
 from pathlib import Path
 
 from django.conf import settings
-from django.db import IntegrityError
+from django.db import IntegrityError, transaction
 
 from .models import MusicAsset
 
@@ -116,6 +116,8 @@ def import_audio(upload, authorized, metadata=None, catalog_key=None, expected_s
     except Exception:
         shutil.rmtree(target.parent, ignore_errors=True)
         raise
+    from .music_analysis import queue
+    transaction.on_commit(lambda: queue(row.id, initial=True), robust=True)
     return data(row)
 
 
@@ -219,16 +221,23 @@ def plan(recipe, frames, fps):
     def plan_track(track):
         offset = track["output_start_ms"] * 48
         # Integer arithmetic for explicit edited-output endpoints.
-        limit = track["output_end_ms"] * 48 if "output_end_ms" in track else total
+        limit = min(total, track["output_end_ms"] * 48) if "output_end_ms" in track else total
         clip = (track["end_ms"] - track["start_ms"]) * 48
         playing = min(limit - offset, clip) if not track["loop"] else limit - offset
+        # Nearest-frame quantization can shorten the nominal edit by half a
+        # frame. Skip cues entirely outside that rendered interval.
+        if playing <= 0:
+            return None
         return {**track, "output_start_sample": offset,
                 "output_end_sample": offset + playing,
                 "play_samples": playing, "clip_samples": clip}
     if "background" in recipe:
-        result["background"] = plan_track(recipe["background"])
+        planned = plan_track(recipe["background"])
+        if planned is not None:
+            result["background"] = planned
     if "backgrounds" in recipe:
-        result["backgrounds"] = [plan_track(track) for track in recipe["backgrounds"]]
+        result["backgrounds"] = [planned for track in recipe["backgrounds"]
+                                 if (planned := plan_track(track)) is not None]
     return result
 
 
@@ -273,8 +282,11 @@ def mix(args, filters, plan, source_audio, input_index):
         chain += f",atrim=end_sample={playing},asetpts=N/SR/TB"
         chain += "," + (envelope_filter(track["gain_keyframes"]) if "gain_keyframes" in track
                         else f"volume={track['gain_db']}dB")
-        for kind, key in (("in", "fade_in_ms"), ("out", "fade_out_ms")):
-            count = track[key] * 48
+        # A track clipped at the actual video end may have a shorter
+        # playback interval than the recipe's requested fades.
+        fade_in_samples = min(playing, track["fade_in_ms"] * 48)
+        fade_out_samples = min(playing - fade_in_samples, track["fade_out_ms"] * 48)
+        for kind, count in (("in", fade_in_samples), ("out", fade_out_samples)):
             if count:
                 start = 0 if kind == "in" else playing - count
                 chain += f",afade=t={kind}:ss={start}:ns={count}"

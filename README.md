@@ -188,9 +188,12 @@ profile (default 360 × 640, 12 fps vs. 180 × 320, 8 fps preview). The private
 web UI provides the latest version's previews and an export/download action.
 `list_edit_renditions(edit_id)` returns job states and captured output
 profiles (including exact frame boundaries for cuts and captions). Each
-profile rounds segment lengths up to whole frames, and captions map to frame
-boundaries. At low frame rates, sub-frame captions can disappear and
-fade lengths are quantized. The worker checks the encoded frame count.
+new profile maps cumulative cut timestamps to the nearest output frame, with at least
+one frame per segment, so independent rounding cannot accumulate drift against
+the continuous audio clock. Existing rendition profiles remain immutable.
+Captions, fades and video boundaries are quantized; music cues are clipped to
+the actual output duration. At very low output FPS, the one-frame minimum
+can require more timing deviation or a longer rendition. The worker checks the encoded frame count.
 Captions are burned in with a fixed style; their wording and timing can
 be corrected through a new version. Existing versions and original files
 are unchanged. No new audio is generated or added. Final exports preserve
@@ -336,3 +339,51 @@ fades and looping. Omitting all cues keeps only original source audio. Old
 single-background recipes remain valid. Both preview and export use the same
 48 kHz cue placement and preserve the full video duration. Speech-original
 gain can be independently specified for each video segment.
+
+### M7 — local audiovisual evidence
+
+New source analyses capture a distinct detector profile (default 640 px maximum
+side, 12 FPS motion/quality, 6 FPS face/pose). OpenCV estimates global camera
+motion and residual frame activity; MediaPipe estimates facial blendshape
+changes, visible body-joint movement and face framing. Local RMS windows
+identify acoustic peaks. Blur uses a heuristic sharpness measure. These
+are signal estimates, **not** emotion recognition, identification, laughter
+classification, or guarantees that a moment is interesting. Sampling may miss
+very brief events, obscured faces or poses; detector diagnostics distinguish
+unavailable models, failures and successful runs with zero detections.
+
+The Docker build provisions official fixed-version [Face Landmarker](https://ai.google.dev/edge/mediapipe/solutions/vision/face_landmarker)
+and [Pose Landmarker Lite](https://ai.google.dev/edge/mediapipe/solutions/vision/pose_landmarker)
+assets, verifying SHA-256. In a non-Docker environment, explicitly run
+`python -m fita.core.model_assets /path/to/models` from backend and set
+`FITA_VISION_MODELS_DIR`. No vision-model or music downloads occur during
+inference. FFmpeg/Whisper continue to handle the existing analysis stages.
+Detector failures do not invalidate the existing scene/transcript results.
+The captured profile and model checksums are immutable; same-byte source reuses
+can reuse successful detector evidence with the same profile and regenerate
+local frame references. Existing successful M6 results stay untouched until
+the owner requests a new analysis.
+
+New MCP workflow:
+1. `retry_source_analysis` for old sources; wait for a completed job.
+2. `list_source_events` filters events by type, interval, score and pagination.
+   Use `get_source_frame` with returned analysis ID and frame indices (nearest
+   available preview timestamps). At most 24 additional highlight frames are
+   generated beyond the normal frame budget.
+3. `list_project_highlights` ranks candidates across up to 100 sources;
+   the coverage report identifies missing analyses and detector statuses.
+4. New authorized music imports queue local beat analysis when capacity permits;
+   use `queue_music_analysis` on existing music or when automatic queueing was
+   skipped. `inspect_music_analysis` and `read_music_beats` expose versioned
+   tempo estimates, beats and onsets. Analysis is capped at the first five
+   minutes and explicitly reports partial coverage; tempo may be uncertain.
+5. `suggest_highlight_montage` returns a read-only candidate recipe and
+   supporting evidence, alternating sources where possible and avoiding
+   overlapping clips from the same source. Optional music beat analysis can
+   guide nearby cut boundaries; this does not attach music or create a new
+   composition. Review before passing the segments to existing edit tools.
+
+Profile overrides through MCP affect new jobs only. Detector FPS is bounded to
+4–24, landmark FPS to 1–detector FPS, maximum side to 160–960 even pixels.
+Actual processing cost depends on the CPU and source length; jobs remain
+cancellable, with timeouts and temporary detector media removed after execution.
