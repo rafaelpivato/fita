@@ -9,6 +9,7 @@ for key in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMBA
 
 import json
 import math
+import re
 from pathlib import Path
 import sys
 import time
@@ -170,7 +171,24 @@ def make_landmarker(kind, model_root):
                 num_poses=1))
         return (instance, mp), status("completed", mp.__version__, model=name, samples=0, detections=0)
     except Exception as exc:
-        return None, status("unavailable", "mediapipe", detail=type(exc).__name__)
+        # Native loaders often fail because a system shared library is missing.
+        # Expose its bounded basename, never an arbitrary path or exception text.
+        missing = re.search(r"\b(lib[A-Za-z0-9_.+-]+\.so(?:\.[0-9]+)*): cannot open shared object file", str(exc)) if isinstance(exc, OSError) else None
+        detail = f"missing_library:{missing.group(1)}" if missing else type(exc).__name__
+        return None, status("unavailable", "mediapipe", detail=detail)
+
+
+def verify_models(model_root):
+    """Fail the container build if native dependencies or CPU models cannot load."""
+    for kind in ("face", "pose"):
+        instance, diagnostic = make_landmarker(kind, model_root)
+        if instance is None:
+            raise RuntimeError(f"{kind} model initialization failed: {diagnostic['detail']}")
+        landmark, mp = instance
+        try:
+            landmark.detect_for_video(mp.Image(image_format=mp.ImageFormat.SRGB, data=np.zeros((64, 64, 3), dtype=np.uint8)), 0)
+        finally:
+            landmark.close()
 
 
 def face_vector(result):
@@ -369,6 +387,9 @@ def analyze_music(path, duration):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "verify":
+        verify_models(sys.argv[2])
+        sys.exit(0)
     mode, request, output = sys.argv[1:4]
     p = json.loads(Path(request).read_text(encoding="utf-8"))
     result = analyze_video(p["proxy"],p.get("audio"),p["duration_ms"],p["profile"],p["model_root"]) if mode=="video" else analyze_music(p["audio"],p["duration_ms"])

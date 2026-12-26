@@ -17,7 +17,7 @@ jobs:
           cache-dependency-path: |
             backend/requirements.txt
             backend/requirements-dev.txt
-      - run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-dejavu-core libgl1 libglib2.0-0 libportaudio2
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-dejavu-core libgl1 libegl1 libgles2 libglib2.0-0 libportaudio2
       - run: pip install -r backend/requirements-dev.txt
       - run: python -m fita.core.model_assets "$RUNNER_TEMP/fita-models"
         working-directory: backend
