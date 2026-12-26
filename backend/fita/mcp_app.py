@@ -17,7 +17,7 @@ from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.routing import Route, Mount
-from fita.core import jobs, security, media, analysis, editorial, music, catalog, configuration, storage, intelligence, music_analysis
+from fita.core import jobs, security, media, analysis, editorial, music, catalog, configuration, storage, intelligence, music_analysis, cleanup
 from typing_extensions import TypedDict, NotRequired
 from pydantic import StrictInt, StrictStr, StrictFloat, StrictBool
 from fita.core.models import Job
@@ -36,7 +36,7 @@ mcp = FastMCP(
         "read the latest version again and reconcile the request before retrying. "
         "Use create_composition only for a distinct new composition. "
         "Share the exact version's review_url for private web review. A link does not imply render completion. "
-        "Create/revise immutable compositions with speed, freeze, stepped speed_ramp, transition_out, independent audio.dialogue, video aspect ratio/fit, crop/focus, color, caption styles and timed overlays. Use suggest_source_focus for local static framing suggestions; no subject tracking. Use inspect_source_audio, suggest_audio_treatment and inspect_audio_mix for local audio treatment and speech-aware ducking; use audio.treatment and audio.ducking in create/revise recipes, with optional per-segment audio_treatment. One preview, no approval A/B. Older sources may require reanalysis. Also use local source motion, face/pose-change, framing, blur and acoustic peak evidence; request versioned reanalysis of older videos; list project highlights, inspect music beats and suggest read-only highlight montages. Scores are heuristic, not emotion or semantic labels. manage collections and projects, reuse source originals by reference, set analysis/preview/export profiles, inspect job progress, cancel/retry interrupted jobs and explicitly purge generated outputs; inspect storage. inspect collections/projects, automatic source analysis, transcripts, scenes, silence intervals and timestamped frames; propose silence cuts and captions, create/revise immutable recipes with fades and centered zoom, preview and explicitly export. Search the bundled music catalog and local music library, inspect provenance, import a bundled track only after explicit owner approval, and mix one or multiple sequential background tracks with per-segment source gain and background gain keyframes for speech-aware volume ramps. Upload authorized audio only through the private web UI. Never fetch media from remote URLs. Upload original media through the private web UI. Synthetic smoke tools remain available. Never infer completion from a queue receipt."
+        "Create/revise immutable compositions with speed, freeze, stepped speed_ramp, transition_out, independent audio.dialogue, video aspect ratio/fit, crop/focus, color, caption styles and timed overlays. Use suggest_source_focus for local static framing suggestions; no subject tracking. Use inspect_source_audio, suggest_audio_treatment and inspect_audio_mix for local audio treatment and speech-aware ducking; use audio.treatment and audio.ducking in create/revise recipes, with optional per-segment audio_treatment. One preview, no approval A/B. Older sources may require reanalysis. Also use local source motion, face/pose-change, framing, blur and acoustic peak evidence; request versioned reanalysis of older videos; list project highlights, inspect music beats and suggest read-only highlight montages. Scores are heuristic, not emotion or semantic labels. manage collections and projects, reuse source originals by reference, set analysis/preview/export profiles, inspect job progress, cancel/retry interrupted jobs and explicitly purge generated outputs; inspect storage. inspect collections/projects, automatic source analysis, transcripts, scenes, silence intervals and timestamped frames; propose silence cuts and captions, create/revise immutable recipes with fades and centered zoom, preview and explicitly export. Search the bundled music catalog and local music library, inspect provenance, import a bundled track only after explicit owner approval, and mix one or multiple sequential background tracks with per-segment source gain and background gain keyframes for speech-aware volume ramps. Upload authorized audio only through the private web UI. Never fetch media from remote URLs. Upload original media through the private web UI. Synthetic smoke tools remain available. For destructive media cleanup, use list_cleanup_candidates or inspect collections/projects, preview_media_cleanup with explicit IDs, show the owner the impact and blockers, then apply_media_cleanup with the same selection, revision and explicit owner confirmation. Never delete shared or referenced media or assume a preview is permission. Never infer completion from a queue receipt."
     ),
     streamable_http_path="/", stateless_http=True, json_response=True,
     transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
@@ -159,6 +159,33 @@ async def purge_job_artifacts(job_id: str, confirm: StrictBool = False) -> dict:
     if not confirm:
         raise ValueError("Explicit confirmation required")
     return _job_link(await sync_to_async(jobs.purge)(job_id))
+
+
+class CleanupSelection(TypedDict, total=False):
+    collection_ids: list[StrictStr]
+    project_ids: list[StrictStr]
+    source_ids: list[StrictStr]
+    music_ids: list[StrictStr]
+    job_ids: list[StrictStr]
+    pending_ids: list[StrictStr]
+
+
+@mcp.tool()
+async def list_cleanup_candidates(kind: str, offset: StrictInt = 0, limit: StrictInt = 50) -> dict:
+    """Read-only candidates: jobs (terminal generated outputs), sources (unused), music (unused), or pending (retryable filesystem cleanup). Rendered successful outputs are not automatically obsolete. Page with next_offset."""
+    return await sync_to_async(cleanup.candidates)(kind, offset, limit)
+
+
+@mcp.tool()
+async def preview_media_cleanup(selection: CleanupSelection) -> dict:
+    """Read-only preview of explicit collection/project/source/music/job/pending IDs. Collections and projects include their contained edits, analyses and jobs. Originals reused by surviving projects, retained edit references and active jobs block deletion. Job-only cleanup preserves recipes and history. Report estimates, affected IDs, blockers and revision to the owner before requesting confirmation."""
+    return await sync_to_async(cleanup.preview)(selection)
+
+
+@mcp.tool()
+async def apply_media_cleanup(selection: CleanupSelection, revision: StrictStr, confirm: StrictBool = False) -> dict:
+    """Permanently apply the exact reviewed cleanup selection after explicit owner confirmation. Revalidates revision and blockers. A partial receipt lists failed purges and durable pending cleanup IDs; preview those again to retry. Never call without the owner's confirmation."""
+    return await sync_to_async(cleanup.apply)(selection, revision, confirm)
 
 
 @mcp.tool()

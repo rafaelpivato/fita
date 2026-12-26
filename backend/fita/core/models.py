@@ -166,3 +166,14 @@ class MusicAnalysis(models.Model):
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=["music", "number"], name="unique_music_analysis")]
+
+
+class PendingMediaCleanup(models.Model):
+    """Durable directory deletion intent, created with the metadata deletion."""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    kind = models.CharField(max_length=8, choices=[("sources", "Sources"), ("music", "Music"), ("jobs", "Jobs")])
+    target_id = models.UUIDField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["kind", "target_id"], name="unique_pending_media_cleanup")]

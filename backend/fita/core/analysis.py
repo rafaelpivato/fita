@@ -51,14 +51,17 @@ def backfill_sources():
     # Existing M1 imports must be prepared without requiring another upload.
     # Each pending source receives exactly one initial version.
     for source_id in SourceAsset.objects.filter(analyses__isnull=True).order_by("created_at").values_list("id", flat=True)[:20]:
-        queue_analysis(source_id, initial=True)
+        with transaction.atomic():
+            if SourceAsset.objects.filter(pk=source_id).exists():
+                queue_analysis(source_id, initial=True)
     # Only failed results from older pipeline revisions are retried automatically.
     # Successful prior versions and same-revision failures remain untouched.
     for source in SourceAsset.objects.filter(analyses__job__state=Job.State.FAILED).exclude(
             analyses__profile__pipeline=PIPELINE).distinct().order_by("created_at")[:20]:
-        latest = source.analyses.select_related("job").order_by("-number").first()
-        if latest.job.state == Job.State.FAILED and latest.profile.get("pipeline", 0) < PIPELINE:
-            queue_analysis(source.id)
+        with transaction.atomic():
+            latest = source.analyses.select_related("job").order_by("-number").first()
+            if latest and latest.job.state == Job.State.FAILED and latest.profile.get("pipeline", 0) < PIPELINE:
+                queue_analysis(source.id)
 
 
 def summary(row):
