@@ -28,7 +28,7 @@ CLIENT, REDIRECT = security.CLIENT, security.REDIRECT
 # access tokens before SDK transport processing. DevStack strips untrusted
 # forwarding headers and does not publish this container's port.
 mcp = FastMCP(
-    "Fita", instructions="Fita M8: use inspect_source_audio, suggest_audio_treatment and inspect_audio_mix for local audio treatment and speech-aware ducking; use audio.treatment and audio.ducking in create/revise recipes, with optional per-segment audio_treatment. One preview, no approval A/B. Older sources may require reanalysis. Also use local source motion, face/pose-change, framing, blur and acoustic peak evidence; request versioned reanalysis of older videos; list project highlights, inspect music beats and suggest read-only highlight montages. Scores are heuristic, not emotion or semantic labels. manage collections and projects, reuse source originals by reference, set analysis/preview/export profiles, inspect job progress, cancel/retry interrupted jobs and explicitly purge generated outputs; inspect storage. inspect collections/projects, automatic source analysis, transcripts, scenes, silence intervals and timestamped frames; propose silence cuts and captions, create/revise immutable recipes with fades and centered zoom, preview and explicitly export. Search the bundled music catalog and local music library, inspect provenance, import a bundled track only after explicit owner approval, and mix one or multiple sequential background tracks with per-segment source gain and background gain keyframes for speech-aware volume ramps. Upload authorized audio only through the private web UI. Never fetch media from remote URLs. Upload original media through the private web UI. Synthetic smoke tools remain available. Never infer completion from a queue receipt.",
+    "Fita", instructions="Fita M9: create/revise immutable compositions with speed, freeze, stepped speed_ramp, transition_out, independent audio.dialogue, video aspect ratio/fit, crop/focus, color, caption styles and timed overlays. Use suggest_source_focus for local static framing suggestions; no subject tracking. Use inspect_source_audio, suggest_audio_treatment and inspect_audio_mix for local audio treatment and speech-aware ducking; use audio.treatment and audio.ducking in create/revise recipes, with optional per-segment audio_treatment. One preview, no approval A/B. Older sources may require reanalysis. Also use local source motion, face/pose-change, framing, blur and acoustic peak evidence; request versioned reanalysis of older videos; list project highlights, inspect music beats and suggest read-only highlight montages. Scores are heuristic, not emotion or semantic labels. manage collections and projects, reuse source originals by reference, set analysis/preview/export profiles, inspect job progress, cancel/retry interrupted jobs and explicitly purge generated outputs; inspect storage. inspect collections/projects, automatic source analysis, transcripts, scenes, silence intervals and timestamped frames; propose silence cuts and captions, create/revise immutable recipes with fades and centered zoom, preview and explicitly export. Search the bundled music catalog and local music library, inspect provenance, import a bundled track only after explicit owner approval, and mix one or multiple sequential background tracks with per-segment source gain and background gain keyframes for speech-aware volume ramps. Upload authorized audio only through the private web UI. Never fetch media from remote URLs. Upload original media through the private web UI. Synthetic smoke tools remain available. Never infer completion from a queue receipt.",
     streamable_http_path="/", stateless_http=True, json_response=True,
     transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
 )
@@ -36,7 +36,7 @@ mcp = FastMCP(
 @mcp.tool()
 async def fita_status() -> dict:
     """Check the current milestone, processing profile and recent worker jobs (read only)."""
-    return {"milestone":"M8","processing":await sync_to_async(configuration.processing)(),"jobs":await sync_to_async(jobs.list_jobs)()}
+    return {"milestone":"M9","processing":await sync_to_async(configuration.processing)(),"jobs":await sync_to_async(jobs.list_jobs)()}
 
 @mcp.tool()
 async def queue_smoke_job() -> dict:
@@ -144,10 +144,30 @@ async def get_demo_frame(job_id: str) -> Image:
     return Image(path=target,format="png")
 
 
+class CaptionStyle(TypedDict,total=False):
+    position: StrictStr
+    size_pct: StrictFloat
+    color: StrictStr
+    outline_color: StrictStr
+    outline_width: StrictFloat
+    bold: StrictBool
+    highlight_color: StrictStr
+    animation: StrictStr
+
+
+class WordTiming(TypedDict):
+    index: StrictInt
+    start_ms: StrictInt
+    end_ms: StrictInt
+
+
 class Caption(TypedDict):
     start_ms: StrictInt
     end_ms: StrictInt
     text: StrictStr
+    style: NotRequired[CaptionStyle]
+    emphasis: NotRequired[list[StrictInt]]
+    word_timings: NotRequired[list[WordTiming]]
 
 
 class AudioTreatment(TypedDict):
@@ -163,6 +183,39 @@ class Ducking(TypedDict):
     release_ms: NotRequired[StrictInt]
 
 
+class SpeedRamp(TypedDict):
+    start: StrictFloat
+    end: StrictFloat
+    steps: NotRequired[StrictInt]
+
+
+class Crop(TypedDict):
+    x: StrictFloat
+    y: StrictFloat
+    width: StrictFloat
+    height: StrictFloat
+
+
+class Focus(TypedDict):
+    x: StrictFloat
+    y: StrictFloat
+
+
+class ColorCorrection(TypedDict,total=False):
+    brightness: StrictFloat
+    exposure: StrictFloat
+    contrast: StrictFloat
+    saturation: StrictFloat
+    temperature: StrictFloat
+    sharpness: StrictFloat
+    monochrome: StrictBool
+
+
+class Transition(TypedDict):
+    type: StrictStr
+    duration_ms: StrictInt
+
+
 class Segment(TypedDict):
     source_id: StrictStr
     start_ms: StrictInt
@@ -170,8 +223,17 @@ class Segment(TypedDict):
     analysis_id: NotRequired[StrictStr]
     fade_in_ms: NotRequired[StrictInt]
     fade_out_ms: NotRequired[StrictInt]
+    audio_fade_in_ms: NotRequired[StrictInt]
+    audio_fade_out_ms: NotRequired[StrictInt]
+    transition_out: NotRequired[Transition]
     zoom_start: NotRequired[StrictFloat]
     zoom_end: NotRequired[StrictFloat]
+    speed: NotRequired[StrictFloat]
+    speed_ramp: NotRequired[SpeedRamp]
+    crop: NotRequired[Crop]
+    focus: NotRequired[Focus]
+    color: NotRequired[ColorCorrection]
+    freeze_ms: NotRequired[StrictInt]
     captions: NotRequired[list[Caption]]
     source_gain_db: NotRequired[StrictFloat]
     audio_treatment: NotRequired[AudioTreatment]
@@ -246,7 +308,27 @@ class BackgroundTrack(TypedDict):
     loop: NotRequired[StrictBool]
 
 
+class DialogueCue(TypedDict):
+    source_id: StrictStr
+    start_ms: StrictInt
+    end_ms: StrictInt
+    output_start_ms: StrictInt
+    analysis_id: NotRequired[StrictStr]
+    source_gain_db: NotRequired[StrictFloat]
+    fade_in_ms: NotRequired[StrictInt]
+    fade_out_ms: NotRequired[StrictInt]
+    audio_treatment: NotRequired[AudioTreatment]
+
+
+class VideoRecipe(TypedDict,total=False):
+    aspect_ratio: StrictStr
+    fit: StrictStr
+    caption_style: CaptionStyle
+    overlays: list[Caption]
+
+
 class AudioRecipe(TypedDict):
+    dialogue: NotRequired[list[DialogueCue]]
     source_gain_db: NotRequired[StrictFloat]
     background: NotRequired[BackgroundTrack]
     backgrounds: NotRequired[list[BackgroundTrack]]
@@ -279,15 +361,22 @@ async def inspect_music_asset(music_id: str) -> dict:
 
 
 @mcp.tool()
-async def create_composition(project_id: str, name: str, segments: list[Segment], audio: AudioRecipe | None = None) -> dict:
-    """Create an immutable version 1 from ordered source segments; start_ms inclusive, end_ms exclusive. Optional fade_in_ms/fade_out_ms (to/from black and audio silence), zoom_start/zoom_end (1–2 centered), captions (plain text with original-source timestamps), analysis_id, and per-segment source_gain_db (-60 to +12, overrides global gain). Optional audio: source_gain_db (-60 to +12, default 0); background with authorized music_id, original start_ms/end_ms, edited output_start_ms/output_end_ms, gain_db (default -18), optional gain_keyframes [{time_ms,gain_db}] (1–32 increasing, first time 0, track playback-relative milliseconds, smooth dB ramps overriding fixed gain), fades in ms, and loop (default false). Alternatively use backgrounds (1–8 tracks, explicit output_start_ms/output_end_ms, ordered non-overlapping intervals, gaps allowed); never provide both. Optional M8 audio.treatment {denoise: auto/off/light/medium/strong, normalize: bool, compress: bool}; an empty treatment object enables conservative auto denoise and normalization. Override per segment with audio_treatment. Optional audio.ducking {enabled, depth_db, attack_ms, release_ms} lowers music only in locally estimated speech intervals. Omit treatment/ducking to preserve legacy behavior; inspect M8 evidence and request reanalysis if missing. No automatic A/B approval."""
-    return await sync_to_async(media.create_composition)(project_id, name, segments, audio)
+async def create_composition(project_id: str, name: str, segments: list[Segment], audio: AudioRecipe | None = None, video: VideoRecipe | None = None) -> dict:
+    """Create an immutable version 1 from ordered source segments; start_ms inclusive, end_ms exclusive. Optional speed (0.5–2.0, pitch-preserving audio tempo) OR speed_ramp {start,end,steps: 2–8}, a bounded stepped approximation with each piece at least 250 source ms; no simultaneous fades/zoom on the ramp, freeze_ms (0–10000 output ms holding the final frame with silent original audio), fade_in_ms/fade_out_ms (output milliseconds to/from black and audio silence), independent audio_fade_in_ms/audio_fade_out_ms overrides, transition_out {type: dissolve/slide_left/slide_right, duration_ms: 100–2000} overlaps the next clip and shortens total duration; linked audio crossfades, independent dialogue remains on its absolute output clock; no transition on final clip or involving a ramp, zoom_start/zoom_end (1–2 centered), captions (plain text with original-source timestamps), analysis_id, and per-segment source_gain_db (-60 to +12, overrides global gain). Optional audio.dialogue: up to 16 ordered original-audio cues (source_id, source start_ms/end_ms, output_start_ms, optional analysis_id, source_gain_db, fades and audio_treatment); replaces all linked video audio, gaps silent, [] disables original audio entirely. Use for narration across B-roll/J-L cuts. Optional audio: source_gain_db (-60 to +12, default 0); background with authorized music_id, original start_ms/end_ms, edited output_start_ms/output_end_ms, gain_db (default -18), optional gain_keyframes [{time_ms,gain_db}] (1–32 increasing, first time 0, track playback-relative milliseconds, smooth dB ramps overriding fixed gain), fades in ms, and loop (default false). Alternatively use backgrounds (1–8 tracks, explicit output_start_ms/output_end_ms, ordered non-overlapping intervals, gaps allowed); never provide both. Optional M8 audio.treatment {denoise: auto/off/light/medium/strong, normalize: bool, compress: bool}; an empty treatment object enables conservative auto denoise and normalization. Override per segment with audio_treatment. Optional audio.ducking {enabled, depth_db, attack_ms, release_ms} lowers music only in locally estimated speech intervals. Omit treatment/ducking to preserve legacy behavior; inspect M8 evidence and request reanalysis if missing. Optional video: aspect_ratio 9:16/16:9/1:1/4:5, fit contain/cover, caption_style and output-timed overlays. Segment crop and focus use normalized coordinates; color accepts brightness, exposure, contrast, saturation, temperature, sharpness, monochrome. Captions and overlays accept style and emphasis (zero-based word indices) and explicit word_timings (index,start_ms,end_ms) in the caption's time clock; no inferred word timing, timed emphasis takes precedence over fade animation. Call suggest_source_focus for local static framing evidence. No automatic A/B approval."""
+    return await sync_to_async(media.create_composition)(project_id, name, segments, audio, video)
 
 
 @mcp.tool()
-async def revise_composition(composition_id: str, segments: list[Segment], audio: AudioRecipe | None = None) -> dict:
-    """Create a new immutable version. Omit audio to preserve the latest audio recipe; pass {} to remove the background and reset global source gain. Segment source_gain_db overrides global; background gain_keyframes ramp smoothly in playback-relative milliseconds. Use background or backgrounds (1–8 ordered tracks with explicit non-overlapping output intervals). A supplied audio recipe replaces the previous one and is validated against the new duration. M8 treatment and ducking are frozen against completed local analysis for this new version; no approval step."""
-    return await sync_to_async(media.revise_composition)(composition_id, segments, audio)
+async def revise_composition(composition_id: str, segments: list[Segment], audio: AudioRecipe | None = None, video: VideoRecipe | None = None) -> dict:
+    """Create a new immutable version. Segments support all M9 options and audio.dialogue exactly as in create_composition. Omit audio to preserve the latest audio recipe; pass {} to remove the background and reset global source gain. Segment source_gain_db overrides global; background gain_keyframes ramp smoothly in playback-relative milliseconds. Use background or backgrounds (1–8 ordered tracks with explicit non-overlapping output intervals). Omit video to preserve the latest video recipe; pass {} to reset it. A supplied audio recipe replaces the previous one and is validated against the new duration. M8 treatment and ducking are frozen against completed local analysis for this new version; no approval step."""
+    return await sync_to_async(media.revise_composition)(composition_id, segments, audio, video)
+
+
+@mcp.tool()
+async def suggest_source_focus(source_id: str, start_ms: StrictInt, end_ms: StrictInt, analysis_id: str | None = None) -> dict:
+    """Read-only static framing candidate from local M7 face framing evidence, or explicit center fallback. Apply returned focus to a segment with video.fit=cover; manual override allowed. No tracking or identification."""
+    from .core.visual import suggest_focus
+    return await sync_to_async(suggest_focus)(source_id,start_ms,end_ms,analysis_id)
 
 
 @mcp.tool()

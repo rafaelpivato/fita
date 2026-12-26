@@ -402,3 +402,93 @@ New source analyses (pipeline 5) include versioned mono PCM RMS/peak dBFS, speec
 - Treatment and local evidence are frozen when the new immutable edit is created. The renderer maps speech intervals onto the actual cumulative frame clock and keeps the existing 48 kHz sample clock and peak limiter. Preview/export use the same frozen treatment; prior originals, edits and rendered files stay unchanged. There is no intermediate approval or automatic second preview.
 
 Stationary-noise reduction will not isolate overlapping speakers or remove arbitrary music, wind, reverberation or nonstationary background sounds. A human can revise an edit if the automatic result is unsatisfactory.
+
+### M9 — advanced editorial tools
+
+Retiming is opt-in on each immutable segment. Use `speed` (0.5–2.0, 1 is normal)
+and/or `freeze_ms` (0–10000 ms) in `create_composition` or
+`revise_composition`. For example:
+
+```json
+{"source_id":"SOURCE_UUID","start_ms":1000,"end_ms":3000,"speed":2.0,"freeze_ms":500}
+```
+
+The segment above plays 2000 ms of original footage in 1000 ms, then holds its
+last rendered moving frame for 500 ms. The original audio is silent during
+the hold; background music continues. FFmpeg atempo preserves pitch within
+its supported range (speech quality can vary). Captions remain specified in
+original-source time and are mapped to moving output time, without extending
+into the hold. M8 source treatments still apply to original samples, and speech
+intervals are mapped to the new output clock before calculating ducking.
+Fade lengths continue to use edited-output milliseconds.
+
+The stored edit duration is the sum of transformed segment durations minus
+transition overlaps, rounded to integer milliseconds. Preview/export use cumulative
+nearest-frame boundaries; the profile exposes `source_playback_frames` for
+transformed segments before the tail hold, as well as `output_start_frame` and
+`output_end_frame`. Music cues remain in edited-output time. Freeze does not
+synthesize motion or speech. Legacy recipes and captured job profiles retain
+their original timing semantics.
+
+**Speed ramps.** Instead of `speed`, specify `speed_ramp: {"start":0.5,"end":2,"steps":4}`.
+This approximates a ramp by 2–8 constant-rate pieces, each at least 250 source
+milliseconds; it is not continuously interpolated. A ramp cannot include animated
+zoom or fades, or be adjacent to a visual transition. The final freeze is optional.
+Captions and local speech evidence are mapped through the same piecewise timeline.
+
+**Framing and color.** Supply an optional composition-level `video` object:
+
+```json
+{
+  "aspect_ratio": "9:16",
+  "fit": "cover",
+  "caption_style": {"position":"bottom","size_pct":7,"bold":true},
+  "overlays": [{"start_ms":0,"end_ms":1200,"text":"Hello!","style":{"position":"top","animation":"fade"}}]
+}
+```
+
+Supported formats are 9:16, 16:9, 1:1 and 4:5; fit is contain (letterbox) or
+cover (crop). Segment-level `crop` specifies normalized x, y, width, height,
+and `focus` specifies normalized x, y in the displayed source. Use
+`suggest_source_focus` with an interval to obtain a read-only static focus suggestion
+from completed M7 framing evidence. The tool explicitly reports a center fallback
+when evidence is missing; it does not track a moving subject. A segment can
+also specify `color` with brightness (-0.25–0.25), exposure (-1–1), contrast
+(0.5–1.5), saturation (0–2), temperature (-1–1), sharpness (0–1.5) and
+monochrome (boolean). Values are bounded editing controls, not calibrated color units.
+
+**Captions.** Composition defaults can be overridden per source caption or
+output overlay. Styles support position (top/center/bottom), size_pct (3–15),
+color, outline_color, outline_width (0–5), bold, highlight_color and animation
+(none/fade); colors use #RRGGBB. Use `emphasis: [0,2]` for static word highlighting,
+or ordered `word_timings: [{"index":0,"start_ms":500,"end_ms":800}]` for
+active-word highlighting. Word timings must be explicitly supplied within the
+caption/overlay interval and take precedence over fade animation; no timing is
+inferred. Source captions use original-source milliseconds; overlays use edited
+output milliseconds. Text is plain text, not ASS markup.
+
+**Transitions and independent dialogue.** On a segment other than the last,
+specify `transition_out: {"type":"dissolve","duration_ms":500}` (also slide_left
+or slide_right; 100–2000 ms). The next clip overlaps, shortening the final
+composition. Linked audio crossfades; captions switch at the overlap midpoint.
+Three-way overlaps and transitions adjacent to a speed ramp are rejected.
+Per-segment `audio_fade_in_ms` and `audio_fade_out_ms` override linked audio fades
+independently from visual fades.
+
+Use `audio.dialogue` for speech or other original audio across visual inserts:
+
+```json
+{"dialogue":[{"source_id":"SOURCE_UUID","start_ms":1000,"end_ms":3000,"output_start_ms":0,"source_gain_db":0}]}
+```
+
+These independently placed original-audio cues replace all video-linked source
+audio; gaps are silent and an explicit empty dialogue list mutes all original
+audio. Up to 16 ordered, non-overlapping cues from the same project are supported.
+Each may include an analysis_id, source gain, fade-in/out and audio_treatment.
+Music remains separate; M8 speech-aware ducking uses the independent dialogue
+when present. Use this to place narration across B-roll, including J/L cuts.
+
+All new fields are validated and stored in immutable recipes; preview and export
+share the same timing rules. Omit video/audio on revision to retain the prior
+recipe; pass an empty object to reset. Existing records keep their original
+timing and rendering defaults. The UI redesign remains M10.

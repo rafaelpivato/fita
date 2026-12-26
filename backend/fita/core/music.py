@@ -128,11 +128,11 @@ def validate_gain(value, maximum=12):
     return float(value)
 
 
-def validate(recipe, duration_ms):
+def validate(recipe, duration_ms, project_id=None):
     """Validate absolute source and edited-output milliseconds; an empty recipe is legacy audio."""
     from .media import MediaError, _get
-    if not isinstance(recipe, dict) or set(recipe) - {"source_gain_db", "background", "backgrounds", "treatment", "ducking"}:
-        raise MediaError("Audio recipe accepts source_gain_db, background or backgrounds, treatment and ducking")
+    if not isinstance(recipe, dict) or set(recipe) - {"source_gain_db", "background", "backgrounds", "treatment", "ducking", "dialogue"}:
+        raise MediaError("Audio recipe accepts source_gain_db, background or backgrounds, treatment, ducking and dialogue")
     if not recipe:
         return {}
     result = {}
@@ -149,6 +149,9 @@ def validate(recipe, duration_ms):
         result["ducking"] = validate_ducking(recipe["ducking"])
     if "source_gain_db" in recipe:
         result["source_gain_db"] = validate_gain(recipe["source_gain_db"])
+    if "dialogue" in recipe:
+        from .dialogue import validate as validate_dialogue
+        result["dialogue"] = validate_dialogue(recipe["dialogue"], project_id, duration_ms, result.get("source_gain_db", 0))
     if "background" in recipe and "backgrounds" in recipe:
         raise MediaError("Use background or backgrounds, not both")
 
@@ -223,6 +226,9 @@ def plan(recipe, frames, fps):
     total = (frames * SAMPLE_RATE + fps // 2) // fps
     result = {"sample_rate": SAMPLE_RATE, "output_samples": total,
               "source_gain_db": recipe.get("source_gain_db", 0)}
+    if "dialogue" in recipe:
+        from .dialogue import plan as plan_dialogue
+        result["dialogue"] = plan_dialogue(recipe["dialogue"], total)
     def plan_track(track):
         offset = track["output_start_ms"] * 48
         # Integer arithmetic for explicit edited-output endpoints.
@@ -265,13 +271,17 @@ def mix(args, filters, plan, source_audio, input_index):
         return "outa" if source_audio else None
     tracks = plan.get("backgrounds") or ([plan["background"]] if "background" in plan else [])
     total = plan["output_samples"]
-    if not source_audio and not tracks:
+    if not source_audio and not tracks and not plan.get("dialogue"):
         return None
     trim = f"apad=whole_len={total},atrim=end_sample={total},asetpts=N/SR/TB"
     labels = []
     if source_audio:
         filters.append(f"[joined_audio]{trim}[speech]")
         labels.append("speech")
+    from .dialogue import append_inputs
+    dialogue_labels = append_inputs(args, filters, plan, input_index)
+    labels.extend(dialogue_labels)
+    input_index += len(dialogue_labels)
     for index, track in enumerate(tracks):
         # Decode only the needed original interval. Loop the selected clip,
         # never the rest of the asset; memory is bounded by composition length.
