@@ -90,3 +90,21 @@ class ReviewMCPTests(TransactionTestCase):
                            revision=plan["revision"], confirm=True)
         self.assertEqual(result["status"], "completed")
         self.assertFalse(Project.objects.filter(pk=project_id).exists())
+
+    def test_speech_delivery_and_explicit_language_are_available_through_mcp(self):
+        from .models import AssetAnalysis, Job
+        source_id = self.segments[0]["source_id"]
+        row = AssetAnalysis.objects.create(source_id=source_id, number=1, profile={},
+            result={"transcript":{"status":"completed","language":"en","segments":[
+                {"start_ms":100,"end_ms":500,"text":"Hello","words":[
+                    {"start_ms":100,"end_ms":500,"text":"Hello","probability":.9}]}]}})
+        Job.objects.create(analysis=row, kind="source_analysis", state="succeeded")
+        evidence = self.call("inspect_speech_delivery", analysis_id=str(row.pk))
+        self.assertEqual(evidence["takes"][0]["recognized_text"],"Hello")
+        self.assertEqual(evidence["word_timing"],"estimated")
+        self.assertEqual(Job.objects.count(),1)
+        with patch("fita.core.jobs.process_job"):
+            queued = self.call("retry_source_analysis", source_id=source_id, language="pt-BR")
+        self.assertEqual(queued["language_requested"],"pt")
+        self.assertIn("already queued", self.call("retry_source_analysis", error=True,
+                    source_id=source_id, language="en"))

@@ -26,21 +26,28 @@ class AnalysisError(ValueError):
     pass
 
 
-def analysis_profile():
+def analysis_profile(language="auto"):
+    from .transcribe import normalize_language
+    language = normalize_language(language)
     processing = configuration.processing()
     return {**settings.ANALYSIS, **{f"preview_{k}": processing[f"analysis_{k}"] for k in ("width","height","fps")},
-            "pipeline": PIPELINE, "word_timestamps": True, "intelligence": intelligence.profile(),
+            "pipeline": PIPELINE, "word_timestamps": True, "transcription_language": language, "intelligence": intelligence.profile(),
             "audio_quality": {"version":audio_processing.VERSION}}
 
 
 @transaction.atomic
-def queue_analysis(source_id, *, initial=False):
+def queue_analysis(source_id, *, initial=False, language=None):
     source = media._get(SourceAsset, source_id)
     latest = source.analyses.order_by("-number").first()
+    from .transcribe import normalize_language
+    previous_language = latest.profile.get("transcription_language", "auto") if latest else "auto"
+    selected_language = normalize_language(language) if language is not None else previous_language
     if latest and (initial or latest.job.state in (Job.State.QUEUED, Job.State.RUNNING)):
+        if language is not None and selected_language != previous_language:
+            raise AnalysisError("Analysis already queued or running; cancel or wait before changing the language")
         return summary(latest)
     version = AssetAnalysis.objects.create(source=source, number=latest.number+1 if latest else 1,
-                                           profile=analysis_profile())
+                                           profile=analysis_profile(selected_language))
     job = Job.objects.create(kind="source_analysis", analysis=version)
     from .jobs import process_job
     transaction.on_commit(lambda: process_job(str(job.id)), robust=True)
@@ -73,6 +80,7 @@ def summary(row):
             "profile": row.profile, "created_at": row.created_at.isoformat(),
             "transcript_count": len(result.get("transcript", {}).get("segments", [])),
             "language": result.get("transcript", {}).get("language"),
+            "language_requested": row.profile.get("transcription_language", "auto"),
             "transcription_status": result.get("transcript", {}).get("status"),
             "silence_count": len(result.get("silences", [])), "scene_count": len(result.get("scenes", [])),
             "frames": result.get("frames", []), "intelligence": intelligence.summarize(result.get("intelligence")),
@@ -111,7 +119,8 @@ def transcript_page(analysis_id, offset=0, limit=50):
     transcript = row.result["transcript"]
     segments = transcript["segments"]
     has_words = any(segment.get("words") for segment in segments)
-    return {"analysis_id": str(row.id), "language": transcript.get("language"), "status": transcript["status"],
+    return {"analysis_id": str(row.id), "language": transcript.get("language"),
+            "language_requested": row.profile.get("transcription_language", "auto"), "status": transcript["status"],
             "word_timing": "estimated" if has_words else "unavailable",
             "word_alignment": "faster-whisper" if has_words else None,
             "offset": offset, "total": len(segments), "segments": segments[offset:offset+limit],
@@ -180,7 +189,7 @@ def transcribe(audio, output, profile, duration):
     try:
         execution.run([sys.executable, "-m", "fita.core.transcribe", str(audio), str(output), str(cache),
                         profile["whisper_model"], str(profile["cpu_threads"]), str(duration),
-                        "words" if profile.get("word_timestamps") else "segments"],
+                        "words" if profile.get("word_timestamps") else "segments", profile.get("transcription_language", "auto")],
                        check=True, timeout=profile["transcription_timeout"],
                        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, progress=("transcribing",51,72,None))
         result = json.loads(output.read_text(encoding="utf-8"))

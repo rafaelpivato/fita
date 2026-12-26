@@ -7,6 +7,16 @@ import wave
 from pathlib import Path
 
 
+LANGUAGE_ALIASES = {"auto": "auto", "pt": "pt", "pt-br": "pt",
+                    "en": "en", "en-us": "en", "en-gb": "en"}
+
+
+def normalize_language(value):
+    if not isinstance(value, str) or value.lower() not in LANGUAGE_ALIASES:
+        raise ValueError("Language must be auto, pt (pt-BR) or en")
+    return LANGUAGE_ALIASES[value.lower()]
+
+
 def pcm_samples(path):
     """Decode the worker's canonical mono 16 kHz signed WAV without PyAV.
 
@@ -59,6 +69,7 @@ def serialize_segment(segment, duration_ms, word_timestamps):
 def main():
     audio, output, cache, model_name, threads, duration_ms, *options = sys.argv[1:]
     word_timestamps = bool(options and options[0] == "words")
+    language = normalize_language(options[1] if len(options) > 1 else "auto")
     # The container user has no home directory. Keep all model caches writable
     # and use ordinary HTTPS file downloads (including on proxy-only hosts).
     os.environ.setdefault("HF_HOME", cache)
@@ -83,7 +94,8 @@ def main():
     try:
         samples = pcm_samples(audio)
         segments, info = model.transcribe(samples, beam_size=1, vad_filter=True,
-                                          condition_on_previous_text=False, word_timestamps=word_timestamps)
+                                          condition_on_previous_text=False, word_timestamps=word_timestamps,
+                                          language=None if language == "auto" else language)
         for segment in segments:
             item = serialize_segment(segment, duration_ms, word_timestamps)
             if item:
@@ -91,7 +103,7 @@ def main():
     except Exception as exc:
         print(f"FITA_WHISPER_FAILURE inference {type(exc).__name__}", file=sys.stderr, flush=True)
         raise
-    Path(output).write_text(json.dumps({"status": "completed" if result else "no_speech", "language": info.language if result else None, "segments": result, "word_timestamps": word_timestamps}, ensure_ascii=False),
+    Path(output).write_text(json.dumps({"status": "completed" if result else "no_speech", "language": info.language if result else None, "language_requested": language, "segments": result, "word_timestamps": word_timestamps}, ensure_ascii=False),
                             encoding="utf-8")
 
 
