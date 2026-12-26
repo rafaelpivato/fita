@@ -172,6 +172,8 @@ class Segment(TypedDict):
     fade_out_ms: NotRequired[StrictInt]
     zoom_start: NotRequired[StrictFloat]
     zoom_end: NotRequired[StrictFloat]
+    speed: NotRequired[StrictFloat]
+    freeze_ms: NotRequired[StrictInt]
     captions: NotRequired[list[Caption]]
     source_gain_db: NotRequired[StrictFloat]
     audio_treatment: NotRequired[AudioTreatment]
@@ -280,13 +282,13 @@ async def inspect_music_asset(music_id: str) -> dict:
 
 @mcp.tool()
 async def create_composition(project_id: str, name: str, segments: list[Segment], audio: AudioRecipe | None = None) -> dict:
-    """Create an immutable version 1 from ordered source segments; start_ms inclusive, end_ms exclusive. Optional fade_in_ms/fade_out_ms (to/from black and audio silence), zoom_start/zoom_end (1–2 centered), captions (plain text with original-source timestamps), analysis_id, and per-segment source_gain_db (-60 to +12, overrides global gain). Optional audio: source_gain_db (-60 to +12, default 0); background with authorized music_id, original start_ms/end_ms, edited output_start_ms/output_end_ms, gain_db (default -18), optional gain_keyframes [{time_ms,gain_db}] (1–32 increasing, first time 0, track playback-relative milliseconds, smooth dB ramps overriding fixed gain), fades in ms, and loop (default false). Alternatively use backgrounds (1–8 tracks, explicit output_start_ms/output_end_ms, ordered non-overlapping intervals, gaps allowed); never provide both. Optional M8 audio.treatment {denoise: auto/off/light/medium/strong, normalize: bool, compress: bool}; an empty treatment object enables conservative auto denoise and normalization. Override per segment with audio_treatment. Optional audio.ducking {enabled, depth_db, attack_ms, release_ms} lowers music only in locally estimated speech intervals. Omit treatment/ducking to preserve legacy behavior; inspect M8 evidence and request reanalysis if missing. No automatic A/B approval."""
+    """Create an immutable version 1 from ordered source segments; start_ms inclusive, end_ms exclusive. Optional speed (0.5–2.0, pitch-preserving audio tempo), freeze_ms (0–10000 output ms holding the final frame with silent original audio), fade_in_ms/fade_out_ms (output milliseconds to/from black and audio silence), zoom_start/zoom_end (1–2 centered), captions (plain text with original-source timestamps), analysis_id, and per-segment source_gain_db (-60 to +12, overrides global gain). Optional audio: source_gain_db (-60 to +12, default 0); background with authorized music_id, original start_ms/end_ms, edited output_start_ms/output_end_ms, gain_db (default -18), optional gain_keyframes [{time_ms,gain_db}] (1–32 increasing, first time 0, track playback-relative milliseconds, smooth dB ramps overriding fixed gain), fades in ms, and loop (default false). Alternatively use backgrounds (1–8 tracks, explicit output_start_ms/output_end_ms, ordered non-overlapping intervals, gaps allowed); never provide both. Optional M8 audio.treatment {denoise: auto/off/light/medium/strong, normalize: bool, compress: bool}; an empty treatment object enables conservative auto denoise and normalization. Override per segment with audio_treatment. Optional audio.ducking {enabled, depth_db, attack_ms, release_ms} lowers music only in locally estimated speech intervals. Omit treatment/ducking to preserve legacy behavior; inspect M8 evidence and request reanalysis if missing. No automatic A/B approval."""
     return await sync_to_async(media.create_composition)(project_id, name, segments, audio)
 
 
 @mcp.tool()
 async def revise_composition(composition_id: str, segments: list[Segment], audio: AudioRecipe | None = None) -> dict:
-    """Create a new immutable version. Omit audio to preserve the latest audio recipe; pass {} to remove the background and reset global source gain. Segment source_gain_db overrides global; background gain_keyframes ramp smoothly in playback-relative milliseconds. Use background or backgrounds (1–8 ordered tracks with explicit non-overlapping output intervals). A supplied audio recipe replaces the previous one and is validated against the new duration. M8 treatment and ducking are frozen against completed local analysis for this new version; no approval step."""
+    """Create a new immutable version. Segments support speed and freeze_ms exactly as in create_composition. Omit audio to preserve the latest audio recipe; pass {} to remove the background and reset global source gain. Segment source_gain_db overrides global; background gain_keyframes ramp smoothly in playback-relative milliseconds. Use background or backgrounds (1–8 ordered tracks with explicit non-overlapping output intervals). A supplied audio recipe replaces the previous one and is validated against the new duration. M8 treatment and ducking are frozen against completed local analysis for this new version; no approval step."""
     return await sync_to_async(media.revise_composition)(composition_id, segments, audio)
 
 

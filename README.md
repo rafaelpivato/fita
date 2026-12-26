@@ -402,3 +402,34 @@ New source analyses (pipeline 5) include versioned mono PCM RMS/peak dBFS, speec
 - Treatment and local evidence are frozen when the new immutable edit is created. The renderer maps speech intervals onto the actual cumulative frame clock and keeps the existing 48 kHz sample clock and peak limiter. Preview/export use the same frozen treatment; prior originals, edits and rendered files stay unchanged. There is no intermediate approval or automatic second preview.
 
 Stationary-noise reduction will not isolate overlapping speakers or remove arbitrary music, wind, reverberation or nonstationary background sounds. A human can revise an edit if the automatic result is unsatisfactory.
+
+### M9 — advanced editorial tools (first implementation slice)
+
+Retiming is opt-in on each immutable segment. Use `speed` (0.5–2.0, 1 is normal)
+and/or `freeze_ms` (0–10000 ms) in `create_composition` or
+`revise_composition`. For example:
+
+```json
+{"source_id":"SOURCE_UUID","start_ms":1000,"end_ms":3000,"speed":2.0,"freeze_ms":500}
+```
+
+The segment above plays 2000 ms of original footage in 1000 ms, then holds its
+last rendered moving frame for 500 ms. The original audio is silent during
+the hold; background music continues. FFmpeg atempo preserves pitch within
+its supported range (speech quality can vary). Captions remain specified in
+original-source time and are mapped to moving output time, without extending
+into the hold. M8 source treatments still apply to original samples, and speech
+intervals are mapped to the new output clock before calculating ducking.
+Fade lengths continue to use edited-output milliseconds.
+
+The stored edit duration is the sum of transformed segment durations, rounded
+once per segment to integer milliseconds. Preview/export use cumulative
+nearest-frame boundaries; the profile exposes `source_playback_frames` for
+transformed segments before the tail hold, as well as `output_start_frame` and
+`output_end_frame`. Music cues remain in edited-output time. Freeze does not
+synthesize motion or speech. Legacy recipes and captured job profiles retain
+their original timing semantics.
+
+This is the first slice of M9, not the completed milestone. Continuous speed
+ramps, independent dialogue placement, composition framing, caption styling,
+color controls and additional transitions remain to be implemented.

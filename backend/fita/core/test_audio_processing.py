@@ -157,3 +157,32 @@ class AudioRenderTests(TransactionTestCase):
         self.assertEqual([media.source_path(i).read_bytes() for i in self.ids],self.originals)
         old=media.create_composition(self.project["id"],"Legacy",self.segments)
         self.assertEqual(old["audio_processing"],{})
+
+    def test_retimed_audio_hold_and_ducking(self):
+        # The first two seconds become one second of moving footage + silent
+        # half-second hold. The second clip plays at half speed.
+        segments = [dict(self.segments[0], speed=2, freeze_ms=500,
+                         captions=[{"start_ms":0,"end_ms":1000,"text":"Fast"}]),
+                    dict(self.segments[1], speed=.5)]
+        audio = {"treatment":{"denoise":"off","normalize":True},
+                 "ducking":{"depth_db":15,"attack_ms":100,"release_ms":100},
+                 "background":{"music_id":self.track["id"],"gain_db":-12,
+                               "end_ms":4000,"loop":True,"output_end_ms":5500}}
+        edit = media.create_composition(self.project["id"],"Retimed test",segments,audio)
+        self.assertEqual(edit["duration_ms"],5500)
+        for mode in ("preview","export"):
+            receipt=media.queue_rendition(edit["id"],mode)
+            profile=receipt["profile"]
+            self.assertEqual(profile["output_frames"],int(5.5*profile["fps"]))
+            self.assertEqual(profile["audio"]["output_samples"],264000)
+            self.assertEqual(profile["audio"]["processing"]["ducking"]["output_speech_intervals"],
+                             [[0,500],[1500,3500]])
+            jobs.process_job.call_local(receipt["id"])
+            job=Job.objects.get(pk=receipt["id"])
+            self.assertEqual(job.state,Job.State.SUCCEEDED,job.error)
+            samples=pcm(["-i",str(jobs.artifact_dir(job.id)/(mode+".mp4"))])
+            self.assertAlmostEqual(len(samples)/48000,5.5,delta=.04)
+            self.assertGreater(frequency(samples,431,.12,.32),.035)
+            self.assertLess(frequency(samples,431,1.15,1.35),.008)
+            self.assertGreater(frequency(samples,431,1.8,2.6),.10)
+        self.assertEqual([media.source_path(i).read_bytes() for i in self.ids],self.originals)

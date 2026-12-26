@@ -1,7 +1,41 @@
 """Pure, bounded source-time recipe validation and frame-time planning."""
 import math
+from fractions import Fraction
 
 from django.conf import settings
+
+
+def validate_retime(segment):
+    """Bound constant-rate transforms in source time and tail holds in output time."""
+    from .media import MediaError
+
+    result = {}
+    if "speed" in segment:
+        speed = segment["speed"]
+        if type(speed) not in (int, float) or not .5 <= speed <= 2:
+            raise MediaError("Speed must be between 0.5 and 2.0")
+        result["speed"] = float(speed)
+    if "freeze_ms" in segment:
+        hold = segment["freeze_ms"]
+        if type(hold) is not int or not 0 <= hold <= 10000:
+            raise MediaError("Freeze must be 0–10000 output milliseconds")
+        result["freeze_ms"] = hold
+    return result
+
+
+def source_offset_ms(segment, milliseconds):
+    """Exact source-relative to moving-output-relative time map (excludes hold)."""
+    return Fraction(milliseconds) / Fraction(str(segment.get("speed", 1)))
+
+
+def moving_ms(segment):
+    return source_offset_ms(segment, segment["end_ms"] - segment["start_ms"])
+
+
+def segment_duration_ms(segment):
+    # Preserve the integral recipe clock, rounding a transformed clip once,
+    # then quantize cumulative edit boundaries to the rendition frame clock.
+    return int(moving_ms(segment) + Fraction(1, 2)) + segment.get("freeze_ms", 0)
 
 
 def validate_effects(segment, source):
@@ -9,15 +43,18 @@ def validate_effects(segment, source):
     from .models import AssetAnalysis, Job
 
     begin, end = segment["start_ms"], segment["end_ms"]
-    result = {}
+    result = validate_retime(segment)
+    duration = segment_duration_ms({**segment, **result})
+    fades = {}
     for key in ("fade_in_ms", "fade_out_ms"):
         if key in segment:
             value = segment[key]
-            if type(value) is not int or not 0 <= value <= end - begin:
+            if type(value) is not int or not 0 <= value <= duration:
                 raise MediaError("Fades must be nonnegative integer milliseconds within the segment")
-            result[key] = value
-    if sum(result.values()) > end - begin:
+            fades[key] = value
+    if sum(fades.values()) > duration:
         raise MediaError("Fades may not overlap")
+    result.update(fades)
     for key in ("zoom_start", "zoom_end"):
         if key in segment:
             value = segment[key]
@@ -67,7 +104,8 @@ def plan(segments, fps):
     # every clip up independently introduces an accumulating delay against
     # the continuous audio clock. Reserve a frame per remaining segment so
     # even an export at a lower FPS cannot silently drop a clip.
-    durations = [segment["end_ms"] - segment["start_ms"] for segment in segments]
+    durations = [segment_duration_ms(segment) for segment in segments]
+    retimed = any("speed" in segment or "freeze_ms" in segment for segment in segments)
     total_frames = max(len(segments), nearest_frame(sum(durations), fps))
     cursor = 0
     elapsed = 0
@@ -77,16 +115,22 @@ def plan(segments, fps):
         remaining = len(segments) - index - 1
         end_frame = max(cursor + 1, min(nearest_frame(elapsed, fps), total_frames - remaining))
         count = end_frame - cursor
-        timeline.append({**segment, "output_start_frame": cursor, "output_end_frame": end_frame})
+        planned = {**segment, "output_start_frame": cursor, "output_end_frame": end_frame}
+        moving_frames = count
+        if "speed" in segment or "freeze_ms" in segment:
+            if segment.get("freeze_ms"):
+                moving_frames = max(1, min(count, nearest_frame(moving_ms(segment), fps)))
+            planned["source_playback_frames"] = moving_frames
+        timeline.append(planned)
         for caption in segment.get("captions", []):
-            a = cursor + frames(caption["start_ms"] - segment["start_ms"], fps)
-            b = min(cursor + count, cursor + frames(caption["end_ms"] - segment["start_ms"], fps))
+            a = cursor + math.ceil(source_offset_ms(segment, caption["start_ms"] - segment["start_ms"]) * fps / 1000)
+            b = min(cursor + moving_frames, cursor + math.ceil(source_offset_ms(segment, caption["end_ms"] - segment["start_ms"]) * fps / 1000))
             if a < b:
                 captions.append({**caption, "source_id": segment["source_id"],
                                  "output_start_frame": a, "output_end_frame": b})
         cursor += count
     return {"timeline": timeline, "output_frames": cursor, "caption_timeline": captions,
-            "timeline_quantization": "cumulative_nearest_v1"}
+            "timeline_quantization": "cumulative_retime_v2" if retimed else "cumulative_nearest_v1"}
 
 
 def suggest(project_id, source_ids, remove_silence=True, include_captions=True,

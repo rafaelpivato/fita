@@ -202,9 +202,11 @@ def rendition_plan(frozen, timeline, fps):
     if duck.get("enabled"):
         for segment, treatment in zip(timeline,frozen["segments"]):
             start = segment["output_start_frame"] * 1000 / fps
-            length = (segment["output_end_frame"]-segment["output_start_frame"]) * 1000 / fps
+            from .editorial import source_offset_ms
+            length = segment.get("source_playback_frames", segment["output_end_frame"]-segment["output_start_frame"]) * 1000 / fps
             for a,b in treatment["speech_intervals"]:
-                speech.append((round(start+min(a,length)), round(start+min(b,length))))
+                speech.append((round(start+min(source_offset_ms(segment,a),length)),
+                               round(start+min(source_offset_ms(segment,b),length))))
         # Close gaps shorter than an attack+release; no overlapping envelopes.
         gap = duck["attack_ms"]+duck["release_ms"]
         speech = merge(speech, gap)

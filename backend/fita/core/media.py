@@ -213,7 +213,7 @@ def validate_segments(project_id, segments):
     duration = 0
     preview_fps = configuration.processing()["preview_fps"]
     for segment in segments:
-        if not isinstance(segment, dict) or not {"source_id", "start_ms", "end_ms"} <= set(segment) or set(segment) - {"source_id", "start_ms", "end_ms", "fade_in_ms", "fade_out_ms", "zoom_start", "zoom_end", "captions", "analysis_id", "source_gain_db", "audio_treatment"}:
+        if not isinstance(segment, dict) or not {"source_id", "start_ms", "end_ms"} <= set(segment) or set(segment) - {"source_id", "start_ms", "end_ms", "fade_in_ms", "fade_out_ms", "zoom_start", "zoom_end", "captions", "analysis_id", "source_gain_db", "audio_treatment", "speed", "freeze_ms"}:
             raise MediaError("Each segment requires source_id, start_ms and end_ms")
         source = _get(SourceAsset, segment["source_id"])
         begin, end = segment["start_ms"], segment["end_ms"]
@@ -222,10 +222,12 @@ def validate_segments(project_id, segments):
         if type(begin) is not int or type(end) is not int or not 0 <= begin < end <= source.duration_ms:
             raise MediaError("Segment requires integer milliseconds within the source duration")
         # A preview must be long enough to contain at least one output frame.
-        if end - begin < math.ceil(1000 / preview_fps):
-            raise MediaError("Segment is shorter than one preview frame")
-        duration += end - begin
-        validated.append({"source_id": str(source.id), "start_ms": begin, "end_ms": end, **editorial.validate_effects(segment, source)})
+        normalized = {"source_id": str(source.id), "start_ms": begin, "end_ms": end,
+                      **editorial.validate_effects(segment, source)}
+        if editorial.moving_ms(normalized) < math.ceil(1000 / preview_fps):
+            raise MediaError("Moving segment is shorter than one preview frame")
+        duration += editorial.segment_duration_ms(normalized)
+        validated.append(normalized)
     if sum(len(s.get("captions", [])) for s in validated) > 100:
         raise MediaError("Composition exceeds 100 captions")
     if duration > settings.MAX_COMPOSITION_MS:
@@ -276,7 +278,7 @@ def queue_rendition(edit_id, mode="preview"):
     processing = configuration.processing()
     profile = {key: processing[f"{mode}_{key}"] for key in ("width", "height", "fps")}
     profile.update(mode=mode, **editorial.plan(edit.segments, profile["fps"]))
-    if edit.audio or edit.audio_processing or any("source_gain_db" in segment for segment in edit.segments):
+    if edit.audio or edit.audio_processing or any(set(segment) & {"source_gain_db", "speed", "freeze_ms"} for segment in edit.segments):
         profile["audio"] = music.plan(edit.audio or {"source_gain_db": 0}, profile["output_frames"], profile["fps"])
     if edit.audio_processing:
         from .audio_processing import rendition_plan
@@ -310,12 +312,26 @@ def render_preview(job):
         duration = f'{(segment["end_ms"]-segment["start_ms"])/1000:.3f}'
         count = segment["output_end_frame"] - segment["output_start_frame"]
         output_duration = f"{count/fps:.9f}"
+        moving_count = segment.get("source_playback_frames", count)
+        moving_duration = f"{moving_count/fps:.9f}"
+        speed = segment.get("speed", 1)
+        video_pts = "PTS-STARTPTS" if speed == 1 else f"(PTS-STARTPTS)/{speed}"
+        tempo = "" if speed == 1 else f",atempo={speed},asetpts=N/SR/TB"
+        # Freeze the final moving frame; the added hold is silent.
+        hold_audio = (f",apad=whole_dur={moving_duration},atrim=duration={moving_duration}"
+                      if segment.get("freeze_ms") else "")
         args.extend([*INPUT_OPTIONS, "-ss", start, "-t", duration, "-threads", "1", "-i", str(source_path(source.id))])
         zoom_start, zoom_end = segment.get("zoom_start", 1), segment.get("zoom_end", segment.get("zoom_start", 1))
-        effects = ""
+        zoom_effect = ""
         if zoom_start != 1 or zoom_end != 1:
-            effects += (f",zoompan=z='{zoom_start}+({zoom_end}-{zoom_start})*on/{max(1,count-1)}':"
+            zoom_effect = (f",zoompan=z='{zoom_start}+({zoom_end}-{zoom_start})*on/{max(1,moving_count-1)}':"
                         f"x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2':d=1:s={width}x{height}:fps={fps},setsar=1")
+        # Explicitly repeat the last moving frame; tpad after setpts can
+        # lose the frame rate on some FFmpeg builds.
+        freeze_effect = (f",loop=loop={count-moving_count}:size=1:start={moving_count-1},"
+                         f"trim=end_frame={count},setpts=N/({fps}*TB)"
+                         if moving_count < count else "")
+        effects = ""
         fade_in = min(count, editorial.frames(segment.get("fade_in_ms", 0), fps))
         fade_out = min(count - fade_in, editorial.frames(segment.get("fade_out_ms", 0), fps))
         if fade_in:
@@ -327,11 +343,11 @@ def render_preview(job):
             audio_effects += f",afade=t=in:st=0:d={fade_in/fps:.9f}"
         if fade_out:
             audio_effects += f",afade=t=out:st={(count-fade_out)/fps:.9f}:d={fade_out/fps:.9f}"
-        filters.append(f"[{i}:V:0]trim=duration={duration},setpts=PTS-STARTPTS,"
+        filters.append(f"[{i}:V:0]trim=duration={duration},setpts={video_pts},"
                        f"scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2,"
                        f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps}:start_time=0,"
-                       f"tpad=stop_mode=clone:stop_duration={output_duration},trim=end_frame={count},"
-                       f"setpts=N/({fps}*TB),format=yuv420p{effects}[v{i}]")
+                       f"tpad=stop_mode=clone:stop_duration={moving_duration},trim=end_frame={moving_count},"
+                       f"setpts=N/({fps}*TB),format=yuv420p{zoom_effect}{freeze_effect}{effects}[v{i}]")
         labels.append(f"[v{i}]")
         if has_audio:
             if source.has_audio:
@@ -342,7 +358,7 @@ def render_preview(job):
                 treatment = audio_plan.get("processing",{}).get("segments",[])
                 treatment_filter = source_filters(treatment[i]) if treatment else ""
                 filters.append(f"[{i}:a:0]atrim=duration={duration},"
-                               f"aresample=48000:async=1:first_pts=0,aformat=sample_fmts=fltp:channel_layouts=stereo{treatment_filter},"
+                               f"aresample=48000:async=1:first_pts=0,aformat=sample_fmts=fltp:channel_layouts=stereo{treatment_filter}{tempo}{hold_audio},"
                                f"apad=whole_dur={output_duration},atrim=duration={output_duration}{audio_effects}[a{i}]")
             else:
                 filters.append(f"anullsrc=r=48000:cl=stereo,atrim=duration={output_duration},asetpts=PTS-STARTPTS[a{i}]")
@@ -380,7 +396,7 @@ def render_preview(job):
         video = json.loads(actual.stdout)["streams"][0]
         if (int(video["nb_frames"]) != profile["output_frames"]
                 or abs(float(video["duration"]) - profile["output_frames"] / fps) > .01):
-            raise MediaError("Rendition duration or frame count does not match the planned timeline")
+            raise MediaError(f"Rendition duration or frame count does not match the planned timeline: expected {profile['output_frames']} frames, got {video['nb_frames']} ({video['duration']}s)")
         if audio_plan and final_audio:
             audio = execution.run(["ffprobe", "-v", "error", *INPUT_OPTIONS, "-select_streams", "a:0",
                                     "-show_entries", "stream=duration", "-of", "csv=p=0", str(temp)],
