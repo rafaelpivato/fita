@@ -175,8 +175,10 @@ def freeze(segments, recipe):
 
 
 def suggest(project_id, segments):
-    from .media import validate_segments
-    normalized, _ = validate_segments(project_id, segments)
+    from .media import validate_segments, _get
+    from .models import Project
+    project = _get(Project, project_id)
+    normalized, _ = validate_segments(project.id, segments)
     recipe = {"treatment":dict(DEFAULT), "ducking":dict(DEFAULT_DUCKING)}
     return {"audio":recipe, "processing":freeze(normalized,recipe),
             "note":"Merge these audio fields with the desired existing music cues; no edit created."}

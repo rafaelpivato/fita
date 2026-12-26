@@ -120,10 +120,17 @@ class AudioRenderTests(TransactionTestCase):
         self.segments=[{"source_id":i,"start_ms":0,"end_ms":2000} for i in self.ids]
 
     def test_auto_treatment_ducking_and_rendition_sync(self):
+        proposal=ap.suggest(self.project["id"],self.segments)
+        self.assertEqual(proposal["audio"]["treatment"]["denoise"],"auto")
+        self.assertEqual(proposal["processing"]["segments"][0]["normalization_gain_db"],6)
+        self.assertFalse(EditVersion.objects.exists())
         audio={"treatment":{"denoise":"off","normalize":True},"ducking":{"depth_db":15,"attack_ms":100,"release_ms":200},
                "background":{"music_id":self.track["id"],"gain_db":-6,"output_end_ms":4000}}
         edit=media.create_composition(self.project["id"],"M8 test",self.segments,audio)
         frozen=edit["audio_processing"]
+        self.assertEqual(ap.inspect_mix(edit["id"])["processing"],frozen)
+        audio_evidence=ap.inspect(frozen["segments"][0]["analysis_id"])
+        self.assertEqual(audio_evidence["speech_intervals"],[[0,1000]])
         self.assertEqual(frozen["segments"][0]["normalization_gain_db"],6)
         self.assertLess(frozen["segments"][1]["normalization_gain_db"],0)
         self.assertTrue(all(s["analysis_id"] for s in frozen["segments"]))
