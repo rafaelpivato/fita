@@ -67,7 +67,7 @@ def render(job):
         analysis.run_ffmpeg([*music.AUDIO_INPUT,"-i",str(music.path(row.music_id)),"-map","0:a:0","-vn","-t",str(duration/1000),
                              "-ac","1","-ar",str(p["sample_rate"]),"-c:a","pcm_s16le",str(audio)],
                             p["timeout"],("decoding_music",5,35,duration/1000))
-        result=intelligence.subprocess_result("music",staging,{"audio":str(audio),"duration_ms":duration},
+        result=intelligence.subprocess_result("music",staging,{"audio":str(audio),"duration_ms":duration,"cache_dir":str(settings.DATA_DIR/"models"/"analysis-cache")},
                                               p["timeout"],("estimating_beats",35,95,None))
         result.update(analyzed_ms=duration,partial=duration<row.music.duration_ms)
         execution.checkpoint("publishing",97)

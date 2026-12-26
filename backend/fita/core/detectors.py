@@ -12,6 +12,7 @@ import math
 import re
 from pathlib import Path
 import sys
+import tempfile
 import time
 import wave
 
@@ -358,6 +359,37 @@ def analyze_video(proxy, audio, duration, profile, model_root):
             "highlights":rank_highlights(result), "elapsed_ms":round((time.monotonic()-start)*1000)}
 
 
+def configure_music_cache(root):
+    """Numba must never try writing into root-owned site-packages or HOME."""
+    root = Path(root)
+    for variable, name in (("NUMBA_CACHE_DIR", "numba"), ("MPLCONFIGDIR", "matplotlib")):
+        folder = root / name
+        folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        os.environ[variable] = str(folder)
+
+
+def verify_music():
+    """Exercise non-silent onset/beat inference inside the unprivileged image."""
+    with tempfile.TemporaryDirectory(prefix="fita-music-check-") as tmp:
+        configure_music_cache(Path(tmp) / "cache")
+        sample_rate = 22050
+        duration = 8000
+        # Diagnostic impulses (not a musical recording) at 500 ms intervals.
+        samples = np.zeros(sample_rate * 8, dtype="<i2")
+        rng = np.random.default_rng(17)
+        for i in range(1, 16):
+            begin = round(i * .5 * sample_rate)
+            samples[begin:begin+250] = rng.integers(-24000, 24000, 250, dtype=np.int16)
+        path = Path(tmp) / "pulses.wav"
+        with wave.open(str(path), "wb") as file:
+            file.setparams((1, 2, sample_rate, 0, "NONE", "not compressed"))
+            file.writeframes(samples.tobytes())
+        result = analyze_music(path, duration)
+        if result["tempo_status"] != "estimated" or not 115 <= result["tempo_bpm"] <= 125 or len(result["beats_ms"]) < 10:
+            raise RuntimeError("Music beat verification failed")
+        print(f"Verified diagnostic pulse tempo: {result['tempo_bpm']} BPM")
+
+
 def analyze_music(path, duration):
     """Local onset/tempo estimation, no file downloads. Input is authorized decoded PCM."""
     import librosa
@@ -390,7 +422,16 @@ if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "verify":
         verify_models(sys.argv[2])
         sys.exit(0)
+    if len(sys.argv) == 2 and sys.argv[1] == "verify-music":
+        verify_music()
+        sys.exit(0)
     mode, request, output = sys.argv[1:4]
     p = json.loads(Path(request).read_text(encoding="utf-8"))
-    result = analyze_video(p["proxy"],p.get("audio"),p["duration_ms"],p["profile"],p["model_root"]) if mode=="video" else analyze_music(p["audio"],p["duration_ms"])
+    if mode == "video":
+        result = analyze_video(p["proxy"], p.get("audio"), p["duration_ms"], p["profile"], p["model_root"])
+    elif mode == "music":
+        configure_music_cache(p["cache_dir"])
+        result = analyze_music(p["audio"], p["duration_ms"])
+    else:
+        raise ValueError("Unknown detector mode")
     Path(output).write_text(json.dumps(result,allow_nan=False),encoding="utf-8")

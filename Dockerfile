@@ -23,4 +23,5 @@ RUN chmod 755 /app/entrypoint.sh
 USER fita
 # Validate native library loading and both CPU model instances inside the actual image.
 RUN python -m fita.core.detectors verify /opt/fita/models
+RUN python -m fita.core.detectors verify-music
 ENTRYPOINT ["/app/entrypoint.sh"]

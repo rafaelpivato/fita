@@ -36,8 +36,22 @@ def subprocess_result(mode, staging, request, timeout, progress):
             raise ValueError("Detector result version mismatch")
         return result
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
-        logger.warning("Local %s detector failed: %s", mode, type(exc).__name__)
-        raise AnalysisError(f"Local {mode} detector failed: {type(exc).__name__}") from None
+        detail = type(exc).__name__
+        if isinstance(exc, subprocess.CalledProcessError):
+            stderr = (exc.stderr or b"").decode(errors="replace")[-16000:]
+            if "cannot cache function" in stderr or "no locator available" in stderr:
+                detail = "Numba cache unavailable"
+            elif "PermissionError:" in stderr:
+                detail = "Permission denied"
+            elif "ModuleNotFoundError:" in stderr:
+                detail = "Missing Python dependency"
+            else:
+                # Report the exception class only, not private media paths.
+                import re
+                failures = re.findall(r"^([A-Za-z_][A-Za-z0-9_]*(?:Error|Exception)):", stderr, re.MULTILINE)
+                detail = failures[-1] if failures else f"Process exit {exc.returncode}"
+        logger.warning("Local %s detector failed: %s", mode, detail)
+        raise AnalysisError(f"Local {mode} detector failed: {detail}") from None
     finally:
         request_file.unlink(missing_ok=True)
         result_file.unlink(missing_ok=True)
