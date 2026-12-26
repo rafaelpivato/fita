@@ -29,7 +29,7 @@ class AnalysisError(ValueError):
 def analysis_profile():
     processing = configuration.processing()
     return {**settings.ANALYSIS, **{f"preview_{k}": processing[f"analysis_{k}"] for k in ("width","height","fps")},
-            "pipeline": PIPELINE, "intelligence": intelligence.profile(),
+            "pipeline": PIPELINE, "word_timestamps": True, "intelligence": intelligence.profile(),
             "audio_quality": {"version":audio_processing.VERSION}}
 
 
@@ -107,7 +107,10 @@ def transcript_page(analysis_id, offset=0, limit=50):
     row = successful(analysis_id)
     transcript = row.result["transcript"]
     segments = transcript["segments"]
+    has_words = any(segment.get("words") for segment in segments)
     return {"analysis_id": str(row.id), "language": transcript.get("language"), "status": transcript["status"],
+            "word_timing": "estimated" if has_words else "unavailable",
+            "word_alignment": "faster-whisper" if has_words else None,
             "offset": offset, "total": len(segments), "segments": segments[offset:offset+limit],
             "next_offset": offset+limit if offset+limit < len(segments) else None}
 
@@ -173,7 +176,8 @@ def transcribe(audio, output, profile, duration):
     cache.mkdir(parents=True, exist_ok=True, mode=0o700)
     try:
         execution.run([sys.executable, "-m", "fita.core.transcribe", str(audio), str(output), str(cache),
-                        profile["whisper_model"], str(profile["cpu_threads"]), str(duration)],
+                        profile["whisper_model"], str(profile["cpu_threads"]), str(duration),
+                        "words" if profile.get("word_timestamps") else "segments"],
                        check=True, timeout=profile["transcription_timeout"],
                        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, progress=("transcribing",51,72,None))
         result = json.loads(output.read_text(encoding="utf-8"))

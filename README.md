@@ -524,3 +524,12 @@ All new fields are validated and stored in immutable recipes; preview and export
 share the same timing rules. Omit video/audio on revision to retain the prior
 recipe; pass an empty object to reset. Existing records keep their original
 timing and rendering defaults.
+
+### Word-level speech cuts
+
+New source analyses enable faster-whisper word timestamps locally. The existing
+`read_source_transcript` tool returns optional `segments[].words` entries
+containing text, original-source start/end milliseconds and recognition
+probability. An older successful analysis remains immutable and may report
+`word_timing: unavailable`. Reanalyze the desired source explicitly to obtain
+word estimates. Alignment estimates are not guaranteed phoneme boundaries.

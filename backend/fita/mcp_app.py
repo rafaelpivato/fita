@@ -475,7 +475,7 @@ async def read_source_analysis(analysis_id: str, offset: StrictInt = 0, limit: S
 
 @mcp.tool()
 async def read_source_transcript(analysis_id: str, offset: StrictInt = 0, limit: StrictInt = 50) -> dict:
-    """Page through locally generated speech transcript segments in original-source milliseconds."""
+    """Page through locally generated speech transcript segments in original-source milliseconds. New analyses include words with estimated start_ms/end_ms and recognition probability. If word timing is unavailable, explicitly reanalyze the source; do not fabricate word boundaries."""
     return await sync_to_async(analysis.transcript_page)(analysis_id, offset, limit)
 
 
