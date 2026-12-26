@@ -27,6 +27,9 @@ def validate_effects(segment, source):
     if "source_gain_db" in segment:
         from .music import validate_gain
         result["source_gain_db"] = validate_gain(segment["source_gain_db"])
+    if "audio_treatment" in segment:
+        from .audio_processing import validate_treatment
+        result["audio_treatment"] = validate_treatment(segment["audio_treatment"], partial=True)
     if "analysis_id" in segment:
         row = _get(AssetAnalysis, segment["analysis_id"])
         if row.source_id != source.id or not Job.objects.filter(analysis=row, state=Job.State.SUCCEEDED).exists():

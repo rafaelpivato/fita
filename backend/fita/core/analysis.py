@@ -14,12 +14,12 @@ import sys
 from django.conf import settings
 from django.db import transaction
 
-from . import media, configuration, execution, intelligence
+from . import media, configuration, execution, intelligence, audio_processing
 from .models import AssetAnalysis, Job, SourceAsset
 
 
 logger = logging.getLogger(__name__)
-PIPELINE = 4
+PIPELINE = 5
 
 
 class AnalysisError(ValueError):
@@ -29,7 +29,8 @@ class AnalysisError(ValueError):
 def analysis_profile():
     processing = configuration.processing()
     return {**settings.ANALYSIS, **{f"preview_{k}": processing[f"analysis_{k}"] for k in ("width","height","fps")},
-            "pipeline": PIPELINE, "intelligence": intelligence.profile()}
+            "pipeline": PIPELINE, "intelligence": intelligence.profile(),
+            "audio_quality": {"version":audio_processing.VERSION}}
 
 
 @transaction.atomic
@@ -71,7 +72,8 @@ def summary(row):
             "language": result.get("transcript", {}).get("language"),
             "transcription_status": result.get("transcript", {}).get("status"),
             "silence_count": len(result.get("silences", [])), "scene_count": len(result.get("scenes", [])),
-            "frames": result.get("frames", []), "intelligence": intelligence.summarize(result.get("intelligence"))}
+            "frames": result.get("frames", []), "intelligence": intelligence.summarize(result.get("intelligence")),
+            "audio_quality": audio_processing.summary(result.get("audio_quality"))}
 
 
 def inspect(source_id):
@@ -244,6 +246,13 @@ def render_analysis(job):
                 output = staging / "transcript.json"
                 transcript = transcribe(audio, output, p, source.duration_ms)
                 output.unlink(missing_ok=True)
+        quality = None
+        if p.get("audio_quality"):
+            import wave
+            try:
+                quality = audio_processing.measure(audio, transcript, source.duration_ms)
+            except (OSError, ValueError, wave.Error) as exc:
+                quality = {"version":audio_processing.VERSION,"state":"unavailable","detail":type(exc).__name__,"speech_intervals":[]}
         evidence = intelligence.run_video(row, original, audio, staging) if p.get("intelligence") else None
         if audio:
             audio.unlink()
@@ -267,6 +276,8 @@ def render_analysis(job):
                   "preview": {"width": w, "height": h, "fps": fps, "frames": frame_count},
                   "silences": silences, "scenes": [{"timestamp_ms": x} for x in scenes],
                   "frames": frames, "transcript": transcript, "intelligence": evidence}
+        if quality is not None:
+            result["audio_quality"] = quality
         execution.checkpoint("publishing",97)
         shutil.rmtree(final, ignore_errors=True)
         staging.replace(final)

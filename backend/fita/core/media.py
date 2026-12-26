@@ -58,7 +58,7 @@ def source_data(row):
 
 def edit_data(row):
     return {"id": str(row.id), "composition_id": str(row.composition_id), "number": row.number,
-            "duration_ms": row.duration_ms, "segments": row.segments, "audio": row.audio, "renditions": [{k: j[k] for k in ("id","kind","state","error","progress","stage","cancel_requested","artifacts_purged")} for j in edit_renditions(row.id)]}
+            "duration_ms": row.duration_ms, "segments": row.segments, "audio": row.audio, "audio_processing": row.audio_processing, "renditions": [{k: j[k] for k in ("id","kind","state","error","progress","stage","cancel_requested","artifacts_purged")} for j in edit_renditions(row.id)]}
 
 
 def edit_renditions(edit_id):
@@ -213,7 +213,7 @@ def validate_segments(project_id, segments):
     duration = 0
     preview_fps = configuration.processing()["preview_fps"]
     for segment in segments:
-        if not isinstance(segment, dict) or not {"source_id", "start_ms", "end_ms"} <= set(segment) or set(segment) - {"source_id", "start_ms", "end_ms", "fade_in_ms", "fade_out_ms", "zoom_start", "zoom_end", "captions", "analysis_id", "source_gain_db"}:
+        if not isinstance(segment, dict) or not {"source_id", "start_ms", "end_ms"} <= set(segment) or set(segment) - {"source_id", "start_ms", "end_ms", "fade_in_ms", "fade_out_ms", "zoom_start", "zoom_end", "captions", "analysis_id", "source_gain_db", "audio_treatment"}:
             raise MediaError("Each segment requires source_id, start_ms and end_ms")
         source = _get(SourceAsset, segment["source_id"])
         begin, end = segment["start_ms"], segment["end_ms"]
@@ -238,8 +238,11 @@ def create_composition(project_id, name, segments, audio=None):
     project = _get(Project, project_id)
     normalized, duration = validate_segments(project.id, segments)
     audio_recipe = music.validate({} if audio is None else audio, duration)
+    from .audio_processing import freeze
+    processing = freeze(normalized, audio_recipe)
     composition = Composition.objects.create(project=project, name=_name(name))
-    version = EditVersion.objects.create(composition=composition, number=1, segments=normalized, duration_ms=duration, audio=audio_recipe)
+    version = EditVersion.objects.create(composition=composition, number=1, segments=normalized, duration_ms=duration,
+                                         audio=audio_recipe, audio_processing=processing)
     return edit_data(version)
 
 
@@ -250,8 +253,10 @@ def revise_composition(composition_id, segments, audio=None):
     latest = composition.versions.order_by("-number").first()
     number = latest.number if latest else 0
     audio_recipe = music.validate((latest.audio if latest else {}) if audio is None else audio, duration)
+    from .audio_processing import freeze
     version = EditVersion.objects.create(composition=composition, number=number + 1,
-                                         segments=normalized, duration_ms=duration, audio=audio_recipe)
+                                         segments=normalized, duration_ms=duration, audio=audio_recipe,
+                                         audio_processing=freeze(normalized, audio_recipe))
     return edit_data(version)
 
 
@@ -271,8 +276,11 @@ def queue_rendition(edit_id, mode="preview"):
     processing = configuration.processing()
     profile = {key: processing[f"{mode}_{key}"] for key in ("width", "height", "fps")}
     profile.update(mode=mode, **editorial.plan(edit.segments, profile["fps"]))
-    if edit.audio or any("source_gain_db" in segment for segment in edit.segments):
+    if edit.audio or edit.audio_processing or any("source_gain_db" in segment for segment in edit.segments):
         profile["audio"] = music.plan(edit.audio or {"source_gain_db": 0}, profile["output_frames"], profile["fps"])
+    if edit.audio_processing:
+        from .audio_processing import rendition_plan
+        profile["audio"]["processing"] = rendition_plan(edit.audio_processing, profile["timeline"], profile["fps"])
     rendition = Rendition.objects.create(edit=edit, profile=profile)
     job = Job.objects.create(kind=f"composition_{mode}", rendition=rendition)
     from .jobs import process_job, serialize
@@ -330,8 +338,11 @@ def render_preview(job):
                 gain = segment.get("source_gain_db", audio_plan.get("source_gain_db", 0))
                 if gain:
                     audio_effects += f",volume={gain}dB"
+                from .audio_processing import source_filters
+                treatment = audio_plan.get("processing",{}).get("segments",[])
+                treatment_filter = source_filters(treatment[i]) if treatment else ""
                 filters.append(f"[{i}:a:0]atrim=duration={duration},"
-                               f"aresample=48000:async=1:first_pts=0,aformat=sample_fmts=fltp:channel_layouts=stereo,"
+                               f"aresample=48000:async=1:first_pts=0,aformat=sample_fmts=fltp:channel_layouts=stereo{treatment_filter},"
                                f"apad=whole_dur={output_duration},atrim=duration={output_duration}{audio_effects}[a{i}]")
             else:
                 filters.append(f"anullsrc=r=48000:cl=stereo,atrim=duration={output_duration},asetpts=PTS-STARTPTS[a{i}]")

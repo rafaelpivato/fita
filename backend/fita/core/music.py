@@ -131,8 +131,8 @@ def validate_gain(value, maximum=12):
 def validate(recipe, duration_ms):
     """Validate absolute source and edited-output milliseconds; an empty recipe is legacy audio."""
     from .media import MediaError, _get
-    if not isinstance(recipe, dict) or set(recipe) - {"source_gain_db", "background", "backgrounds"}:
-        raise MediaError("Audio recipe accepts source_gain_db and background or backgrounds")
+    if not isinstance(recipe, dict) or set(recipe) - {"source_gain_db", "background", "backgrounds", "treatment", "ducking"}:
+        raise MediaError("Audio recipe accepts source_gain_db, background or backgrounds, treatment and ducking")
     if not recipe:
         return {}
     result = {}
@@ -142,6 +142,11 @@ def validate(recipe, duration_ms):
             raise MediaError(f"{label} must be integer milliseconds in the allowed interval")
         return value
 
+    from .audio_processing import validate_treatment, validate_ducking
+    if "treatment" in recipe:
+        result["treatment"] = validate_treatment(recipe["treatment"])
+    if "ducking" in recipe:
+        result["ducking"] = validate_ducking(recipe["ducking"])
     if "source_gain_db" in recipe:
         result["source_gain_db"] = validate_gain(recipe["source_gain_db"])
     if "background" in recipe and "backgrounds" in recipe:
@@ -293,7 +298,8 @@ def mix(args, filters, plan, source_audio, input_index):
         if track["output_start_sample"]:
             chain += f",adelay={track['output_start_sample']}S:all=1"
         label = f"background{index}"
-        filters.append(f"{chain},{trim}[{label}]")
+        from .audio_processing import duck_filter
+        filters.append(f"{chain},{trim}{duck_filter(plan.get('processing',{}).get('ducking'))}[{label}]")
         labels.append(label)
     if len(labels) > 1:
         inputs = "".join(f"[{label}]" for label in labels)

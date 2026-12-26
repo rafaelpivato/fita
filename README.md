@@ -387,3 +387,18 @@ Profile overrides through MCP affect new jobs only. Detector FPS is bounded to
 4–24, landmark FPS to 1–detector FPS, maximum side to 160–960 even pixels.
 Actual processing cost depends on the CPU and source length; jobs remain
 cancellable, with timeouts and temporary detector media removed after execution.
+
+
+### M8 — local audio processing
+
+New source analyses (pipeline 5) include versioned mono PCM RMS/peak dBFS, speech RMS, a conservative stationary noise-floor estimate from non-speech windows, and local transcript/VAD-derived speech intervals. These are estimates, not integrated LUFS, true peak, speaker identification or a guarantee that a non-speech sound is unwanted. Existing sources can be explicitly reanalyzed with the existing analysis tool.
+
+- `inspect_source_audio(analysis_id, offset, limit)` returns bounded measurements and speech intervals.
+- `suggest_audio_treatment(project_id, segments)` returns read-only conservative audio settings; merge them with existing desired music cues before creating a composition.
+- `inspect_audio_mix(edit_id)` reports frozen treatment/evidence. `list_edit_renditions` reports output-clock ducking per rendition.
+- In a new composition or revision, use `audio.treatment` with `denoise` = auto/off/light/medium/strong; `normalize` and `compress` are booleans. An empty treatment object opts into auto denoise and bounded speech normalization; compression defaults off. Override individual fields with `segment.audio_treatment`. Without a treatment or ducking request, legacy behavior remains unchanged.
+- `audio.ducking` supports enabled, depth_db (0–30 dB), attack_ms and release_ms (10–3000 ms). Attenuation applies only to existing music cues and multiplies their original gain/keyframes. It does not insert music into silent gaps. Muted source segments do not trigger ducking.
+- Auto denoise uses conservative FFT reduction only when the source has estimated speech and a sufficiently stable background noise measurement. Auto normalization uses source speech RMS at a target of -20 dBFS with bounded gain (-12 to +6 dB) and measured peak headroom. Missing evidence is reported; no invented speech intervals or gain boosts. Manual denoise can operate without evidence. The FFT filter's 25 ms latency at 48 kHz is compensated before the segment joins.
+- Treatment and local evidence are frozen when the new immutable edit is created. The renderer maps speech intervals onto the actual cumulative frame clock and keeps the existing 48 kHz sample clock and peak limiter. Preview/export use the same frozen treatment; prior originals, edits and rendered files stay unchanged. There is no intermediate approval or automatic second preview.
+
+Stationary-noise reduction will not isolate overlapping speakers or remove arbitrary music, wind, reverberation or nonstationary background sounds. A human can revise an edit if the automatic result is unsatisfactory.

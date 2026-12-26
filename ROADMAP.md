@@ -80,7 +80,7 @@ Native tracking: [GitHub milestones](https://github.com/rafaelpivato/fita/milest
 - Add configurable local noise reduction for original recordings, targeting stationary background noise with conservative defaults and per-segment or source overrides. Keep unprocessed originals and offer an off setting and preview.
 - Add speech loudness analysis and normalization across different recordings, optional compression and peak limiting without clipping or excessive pumping.
 - Add automatic music ducking based on speech activity or timing, with adjustable depth and attack/release, while preserving manual per-segment source gain, gain keyframes, and multiple independently placed music cues from M6.
-- Freeze audio processing settings in versioned recipes and use the same timing and mix behavior in preview and export.
+- Freeze audio processing settings and their local evidence in versioned recipes; use the same timing and mix behavior in preview and export. Generate a single requested preview, without mandatory A/B comparison or intermediate approval. Only revise and re-render on request. Expose treatment recommendations, analysis and the frozen mix over MCP.
 
 **Acceptance:** preview and export real or diagnostic multi-source compositions with audibly reduced background noise, consistent speech levels, and music that lowers during speech and recovers smoothly, without overwriting the original or corrupting synchronization.
 
