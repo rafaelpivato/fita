@@ -50,6 +50,9 @@ class AnalysisTests(TransactionTestCase):
         self.assertEqual(row.job.state, Job.State.SUCCEEDED, row.job.error)
         result = analysis.read_analysis(row.id)
         self.assertEqual(result["transcript"]["status"], "silent_audio")
+        self.assertEqual(result["audio_quality"]["state"], "completed")
+        self.assertEqual(result["audio_quality"]["speech_interval_count"], 0)
+        self.assertIsNone(result["audio_quality"]["speech_rms_dbfs"])
         self.assertEqual(result["intelligence"]["detectors"]["motion"]["state"], "completed")
         self.assertGreater(result["intelligence"]["detectors"]["motion"]["samples"], 0)
         self.assertEqual(result["intelligence"]["highlight_count"], 0)
@@ -146,7 +149,8 @@ class AnalysisTests(TransactionTestCase):
             rpc("initialize", {"protocolVersion":"2025-06-18", "capabilities":{}, "clientInfo":{"name":"test","version":"1"}})
             tools = [tool["name"] for tool in rpc("tools/list")["tools"]]
             for name in ("get_source_frame","list_source_events","list_project_highlights","queue_music_analysis",
-                         "inspect_music_analysis","read_music_beats","suggest_highlight_montage"):
+                         "inspect_music_analysis","read_music_beats","suggest_highlight_montage",
+                         "inspect_source_audio","suggest_audio_treatment","inspect_audio_mix"):
                 self.assertIn(name,tools)
             events = rpc("tools/call", {"name":"list_source_events","arguments":{"analysis_id":str(row.id),"limit":2}})
             self.assertFalse(events.get("isError",False),events)

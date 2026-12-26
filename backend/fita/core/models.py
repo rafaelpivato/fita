@@ -106,6 +106,7 @@ class EditVersion(models.Model):
     # Ordered, validated integer-millisecond intervals. No in-place edits.
     segments = models.JSONField()
     audio = models.JSONField(default=dict, blank=True)
+    audio_processing = models.JSONField(default=dict, blank=True)
     duration_ms = models.PositiveBigIntegerField()
     created_at = models.DateTimeField(auto_now_add=True)
 
