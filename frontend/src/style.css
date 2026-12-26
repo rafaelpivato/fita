@@ -23,7 +23,9 @@ header {border-bottom:1px solid var(--line)}
 }
 .bar,.section-head,.project-head,.file-switch,.job-head,.history-row,dl div {justify-content:space-between}
 .bar {min-height:76px}
-.brand {font-weight:800;font-size:30px;letter-spacing:-1.5px;gap:8px;color:var(--ink)}
+.brand {font-weight:800;font-size:30px;letter-spacing:-2px;gap:7px;color:var(--ink)}
+.brand .mark {color:var(--accent);letter-spacing:0}
+.brand .dot {color:#e2a477;margin-left:-8px}
 nav {gap:6px}
 nav a,.tabs a {min-height:44px;gap:8px;font-size:.92rem;color:var(--muted);padding:10px 16px}
 nav a {border-radius:10px}

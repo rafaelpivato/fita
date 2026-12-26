@@ -70,7 +70,7 @@ function App(){
  return <>
   <header><div className="bar">
     <a className="brand" href="#/projects" aria-label="Fita home">
-      <svg width="29" height="29" viewBox="0 0 30 30" aria-hidden="true"><rect width="30" height="30" rx="9" fill="currentColor"/><path d="M7 6h13L7 20zM23 24H10l13-14z" fill="#0e1519"/></svg>fita
+      <span className="mark" aria-hidden="true">◧</span> fita<span className="dot">.</span>
     </a>
     {session?.authenticated&&<>
       <nav aria-label="Main">{navigation.map(([id,label,path])=>
