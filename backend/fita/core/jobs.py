@@ -20,23 +20,35 @@ ACTIVE = (Job.State.QUEUED, Job.State.RUNNING)
 TERMINAL = (Job.State.SUCCEEDED, Job.State.FAILED, Job.State.CANCELLED)
 
 
-def serialize(job):
+def status_data(job):
+    """Status shared by the activity list and the compact project review."""
     return {"id": str(job.id), "kind": job.kind, "state": job.state,
+            "error": job.error, "created_at": job.created_at.isoformat(),
+            "progress": 100 if job.state == Job.State.SUCCEEDED else job.progress,
+            "stage": job.stage, "cancel_requested": job.cancel_requested,
+            "artifacts_purged": job.artifacts_purged_at is not None}
+
+
+def serialize(job):
+    edit = job.rendition.edit if job.rendition_id else None
+    project_id = (str(edit.composition.project_id) if edit else
+                  str(job.analysis.source.project_id) if job.analysis_id else None)
+    return {**status_data(job), "project_id": project_id,
             "analysis_id": str(job.analysis_id) if job.analysis_id else None,
             "source_id": str(job.analysis.source_id) if job.analysis_id else None,
             "source_name": job.analysis.source.name if job.analysis_id else None,
             "music_analysis_id": str(job.music_analysis_id) if job.music_analysis_id else None,
             "music_id": str(job.music_analysis.music_id) if job.music_analysis_id else None,
             "rendition_id": str(job.rendition_id) if job.rendition_id else None,
-            "rendition": {"edit_id": str(job.rendition.edit_id), "profile": job.rendition.profile} if job.rendition_id else None,
+            "rendition": {"edit_id": str(edit.id), "profile": job.rendition.profile,
+                          "version": edit.number, "project_id": project_id,
+                          "composition_id": str(edit.composition_id),
+                          "composition_name": edit.composition.name} if edit else None,
             "profile": job.analysis.profile if job.analysis_id else job.rendition.profile if job.rendition_id else job.music_analysis.profile if job.music_analysis_id else job.profile,
-            "attempts": job.attempts, "error": job.error, "created_at":job.created_at.isoformat(),
-            "progress": 100 if job.state == Job.State.SUCCEEDED else job.progress, "stage":job.stage,
-            "cancel_requested":job.cancel_requested,
+            "attempts": job.attempts,
             "started_at":job.started_at.isoformat() if job.started_at else None,
             "finished_at":job.finished_at.isoformat() if job.finished_at else None,
-            "heartbeat_at":job.heartbeat_at.isoformat() if job.heartbeat_at else None,
-            "artifacts_purged":job.artifacts_purged_at is not None}
+            "heartbeat_at":job.heartbeat_at.isoformat() if job.heartbeat_at else None}
 
 
 def _lookup(identifier):
@@ -52,7 +64,10 @@ def list_jobs(offset=0, limit=20):
     from .media import MediaError
     if type(offset) is not int or type(limit) is not int or not 0 <= offset <= 10000 or not 1 <= limit <= 50:
         raise MediaError("Use offset 0–10000 and limit 1–50")
-    rows = Job.objects.select_related("rendition", "analysis__source", "music_analysis__music").annotate(
+    rows = Job.objects.select_related("rendition__edit__composition", "analysis__source", "music_analysis__music").defer(
+        "rendition__edit__segments", "rendition__edit__audio", "rendition__edit__video",
+        "rendition__edit__audio_processing", "analysis__result", "music_analysis__result"
+    ).annotate(
         priority=Case(When(state__in=ACTIVE, then=Value(0)), default=Value(1), output_field=IntegerField())
     ).order_by("priority","-created_at","id")
     return [serialize(x) for x in rows[offset:offset+limit]]

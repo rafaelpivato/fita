@@ -21,10 +21,11 @@ const matches=(a:{name:string;metadata?:Metadata},query:string,mood:string)=>
  (!mood||a.metadata?.mood===mood)&&query.trim().toLowerCase().split(/\s+/).every(word=>(a.name+" "+JSON.stringify(a.metadata||{})).toLowerCase().includes(word));
 const summary=(a:{duration_ms:number;metadata?:Metadata})=>[(a.duration_ms/1000).toFixed(1)+" s",a.metadata?.mood,a.metadata?.bpm? a.metadata.bpm+" BPM":null,...(a.metadata?.tags||[])].filter(Boolean).join(" · ");
 
-export function MusicLibrary({csrf,onChange}:{csrf:string;onChange:(assets:MusicAsset[])=>void}){
+export function MusicLibrary({csrf,musicId}:{csrf:string;musicId?:string}){
  const [assets,setAssets]=useState<MusicAsset[]>([]);
  const [catalog,setCatalog]=useState<CatalogTrack[]>([]);
- const [tab,setTab]=useState<"catalog"|"library">("catalog");
+ const [tab,setTab]=useState<"catalog"|"library">(musicId?"library":"catalog");
+ const [linked,setLinked]=useState(musicId);
  const [query,setQuery]=useState("");
  const [mood,setMood]=useState("");
  const [selected,setSelected]=useState<string|null>(null);
@@ -39,7 +40,7 @@ export function MusicLibrary({csrf,onChange}:{csrf:string;onChange:(assets:Music
   if(!libraryResponse.ok||!catalogResponse.ok)throw new Error("Could not load the music library");
   const data=await libraryResponse.json() as {music:MusicAsset[]};
   const list=await catalogResponse.json() as {tracks:CatalogTrack[]};
-  setAssets(data.music);onChange(data.music);setCatalog(list.tracks);
+  setAssets(data.music);setCatalog(list.tracks);
  }
  useEffect(()=>{void refresh().catch(e=>setError(e.message))},[csrf]);
  async function importTrack(id:string){
@@ -67,7 +68,7 @@ export function MusicLibrary({csrf,onChange}:{csrf:string;onChange:(assets:Music
    setFile(null);setAuthorized(false);form.reset();await refresh();setNotice("Added to the local music library.");
   }catch(e){setError((e as Error).message)}finally{setBusy(false)}
  }
- const shown=assets.filter(a=>matches(a,query,mood)), tracks=catalog.filter(a=>matches(a,query,mood));
+ const shown=assets.filter(a=>(!linked||a.id===linked)&&matches(a,query,mood)), tracks=catalog.filter(a=>matches(a,query,mood));
  return <section className="panel music-library">
   <div className="job-head"><h2>Music library</h2><button className="quiet" disabled={busy} onClick={()=>void refresh().catch(e=>setError(e.message))}>Refresh</button></div>
   <p>Preview bundled tracks or upload authorized audio. Imported music is available across all projects.</p>
@@ -75,7 +76,7 @@ export function MusicLibrary({csrf,onChange}:{csrf:string;onChange:(assets:Music
   {notice&&<p role="status">{notice}</p>}
   <div className="music-tabs">
    <button type="button" className={tab==="catalog"?"":"quiet"} aria-pressed={tab==="catalog"} onClick={()=>setTab("catalog")}>Starter catalog ({catalog.length})</button>
-   <button type="button" className={tab==="library"?"":"quiet"} aria-pressed={tab==="library"} onClick={()=>setTab("library")}>My library ({assets.length})</button>
+   <button type="button" className={tab==="library"?"":"quiet"} aria-pressed={tab==="library"} onClick={()=>{setTab("library");setLinked(undefined)}}>My library ({assets.length})</button>
   </div>
   <div className="music-filters"><label>Search<input value={query} onChange={e=>setQuery(e.target.value)} maxLength={200} placeholder="Name, mood, tags, creator"/></label><label>Mood<select value={mood} onChange={e=>setMood(e.target.value)}><option value="">Any mood</option>{moods.map(m=><option key={m} value={m}>{m}</option>)}</select></label></div>
   {tab==="catalog"?<>
@@ -91,6 +92,7 @@ export function MusicLibrary({csrf,onChange}:{csrf:string;onChange:(assets:Music
      </div>:<button className="quiet" disabled={busy} onClick={()=>{setSelected(a.id);setApproved(false)}}>Review &amp; import</button>}
    </article>)}
   </>:<>
+   {linked&&<p>Showing the track from Activity. <a href="#/library" onClick={()=>setLinked(undefined)}>Show all tracks</a></p>}
    <details className="music-upload"><summary>Upload authorized audio</summary><form onSubmit={upload}>
     <label htmlFor="audioUpload">Audio file</label>
     <input type="file" id="audioUpload" accept="audio/*,.mp3,.wav,.m4a,.aac,.flac,.ogg,.opus,.mka" required disabled={busy} onChange={e=>setFile(e.target.files?.[0]||null)}/>

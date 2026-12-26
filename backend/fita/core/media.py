@@ -47,8 +47,12 @@ def project_data(row):
 
 
 def source_data(row):
-    from .analysis import summary
     latest = row.analyses.select_related("job").order_by("-number").first()
+    return source_with_analysis(row, latest)
+
+
+def source_with_analysis(row, latest):
+    from .analysis import summary
     return {"id": str(row.id), "project_id": str(row.project_id), "name": row.name,
             "analysis": summary(latest) if latest else None,
             "size_bytes": row.size_bytes, "sha256": row.sha256, "mime_type": row.mime_type,
@@ -56,15 +60,21 @@ def source_data(row):
             "has_audio": row.has_audio, "original_asset_id": str(row.original_asset_id or row.id), "reused": bool(row.original_asset_id)}
 
 
-def edit_data(row):
+def edit_data(row, *, renditions=None):
+    if renditions is None:
+        keys = ("id", "kind", "state", "error", "progress", "stage", "cancel_requested", "artifacts_purged")
+        renditions = [{k: j[k] for k in keys} for j in edit_renditions(row.id)]
     return {"id": str(row.id), "composition_id": str(row.composition_id), "number": row.number,
-            "duration_ms": row.duration_ms, "segments": row.segments, "audio": row.audio, "audio_processing": row.audio_processing, "video": row.video, "renditions": [{k: j[k] for k in ("id","kind","state","error","progress","stage","cancel_requested","artifacts_purged")} for j in edit_renditions(row.id)]}
+            "project_id": str(row.composition.project_id), "created_at": row.created_at.isoformat(),
+            "duration_ms": row.duration_ms, "segments": row.segments, "audio": row.audio,
+            "audio_processing": row.audio_processing, "video": row.video, "renditions": renditions}
 
 
 def edit_renditions(edit_id):
     edit = _get(EditVersion, edit_id)
     from .jobs import serialize
-    return [serialize(job) for job in Job.objects.filter(rendition__edit=edit).select_related("rendition").order_by("-created_at")[:20]]
+    jobs = Job.objects.filter(rendition__edit=edit).select_related("rendition__edit__composition")
+    return [serialize(job) for job in jobs.order_by("-created_at")[:20]]
 
 
 def composition_data(row):
@@ -73,12 +83,12 @@ def composition_data(row):
             "latest_version": edit_data(latest) if latest else None}
 
 
-def collections():
-    return [collection_data(x) for x in Collection.objects.order_by("-created_at")[:100]]
+def collections(limit=100):
+    return [collection_data(x) for x in Collection.objects.order_by("-created_at")[:limit]]
 
 
-def projects():
-    return [project_data(x) for x in Project.objects.order_by("-created_at")[:100]]
+def projects(limit=100):
+    return [project_data(x) for x in Project.objects.order_by("-created_at")[:limit]]
 
 
 def create_collection(name):
@@ -260,10 +270,12 @@ def create_composition(project_id, name, segments, audio=None, video=None):
 
 
 @transaction.atomic
-def revise_composition(composition_id, segments, audio=None, video=None):
+def revise_composition(composition_id, segments, audio=None, video=None, base_edit_id=None):
     composition = _get(Composition, composition_id)
-    normalized, duration = validate_segments(composition.project_id, segments)
     latest = composition.versions.order_by("-number").first()
+    if base_edit_id is not None and (not latest or latest.id != _uuid(base_edit_id)):
+        raise MediaError("A newer version exists. Re-read list_edit_versions before revising.")
+    normalized, duration = validate_segments(composition.project_id, segments)
     number = latest.number if latest else 0
     audio_recipe = music.validate((latest.audio if latest else {}) if audio is None else audio, duration, composition.project_id)
     from .audio_processing import freeze

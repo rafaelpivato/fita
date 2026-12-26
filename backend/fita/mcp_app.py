@@ -2,6 +2,7 @@
 import os
 import re
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from html import escape
 from urllib.parse import urlencode
 os.environ.setdefault("DJANGO_SETTINGS_MODULE", "fita.settings")
@@ -28,15 +29,49 @@ CLIENT, REDIRECT = security.CLIENT, security.REDIRECT
 # access tokens before SDK transport processing. DevStack strips untrusted
 # forwarding headers and does not publish this container's port.
 mcp = FastMCP(
-    "Fita", instructions="Fita M9: create/revise immutable compositions with speed, freeze, stepped speed_ramp, transition_out, independent audio.dialogue, video aspect ratio/fit, crop/focus, color, caption styles and timed overlays. Use suggest_source_focus for local static framing suggestions; no subject tracking. Use inspect_source_audio, suggest_audio_treatment and inspect_audio_mix for local audio treatment and speech-aware ducking; use audio.treatment and audio.ducking in create/revise recipes, with optional per-segment audio_treatment. One preview, no approval A/B. Older sources may require reanalysis. Also use local source motion, face/pose-change, framing, blur and acoustic peak evidence; request versioned reanalysis of older videos; list project highlights, inspect music beats and suggest read-only highlight montages. Scores are heuristic, not emotion or semantic labels. manage collections and projects, reuse source originals by reference, set analysis/preview/export profiles, inspect job progress, cancel/retry interrupted jobs and explicitly purge generated outputs; inspect storage. inspect collections/projects, automatic source analysis, transcripts, scenes, silence intervals and timestamped frames; propose silence cuts and captions, create/revise immutable recipes with fades and centered zoom, preview and explicitly export. Search the bundled music catalog and local music library, inspect provenance, import a bundled track only after explicit owner approval, and mix one or multiple sequential background tracks with per-segment source gain and background gain keyframes for speech-aware volume ramps. Upload authorized audio only through the private web UI. Never fetch media from remote URLs. Upload original media through the private web UI. Synthetic smoke tools remain available. Never infer completion from a queue receipt.",
+    "Fita", instructions=(
+        "Fita M10. You are the editor. Use the local evidence to interpret the user's request. "
+        "For follow-up edits, call list_edit_versions on the same composition and revise_composition "
+        "with the latest edit ID as base_edit_id. Preserve unchanged settings. If the base changed, "
+        "read the latest version again and reconcile the request before retrying. "
+        "Use create_composition only for a distinct new composition. "
+        "Share the exact version's review_url for private web review. A link does not imply render completion. "
+        "Create/revise immutable compositions with speed, freeze, stepped speed_ramp, transition_out, independent audio.dialogue, video aspect ratio/fit, crop/focus, color, caption styles and timed overlays. Use suggest_source_focus for local static framing suggestions; no subject tracking. Use inspect_source_audio, suggest_audio_treatment and inspect_audio_mix for local audio treatment and speech-aware ducking; use audio.treatment and audio.ducking in create/revise recipes, with optional per-segment audio_treatment. One preview, no approval A/B. Older sources may require reanalysis. Also use local source motion, face/pose-change, framing, blur and acoustic peak evidence; request versioned reanalysis of older videos; list project highlights, inspect music beats and suggest read-only highlight montages. Scores are heuristic, not emotion or semantic labels. manage collections and projects, reuse source originals by reference, set analysis/preview/export profiles, inspect job progress, cancel/retry interrupted jobs and explicitly purge generated outputs; inspect storage. inspect collections/projects, automatic source analysis, transcripts, scenes, silence intervals and timestamped frames; propose silence cuts and captions, create/revise immutable recipes with fades and centered zoom, preview and explicitly export. Search the bundled music catalog and local music library, inspect provenance, import a bundled track only after explicit owner approval, and mix one or multiple sequential background tracks with per-segment source gain and background gain keyframes for speech-aware volume ramps. Upload authorized audio only through the private web UI. Never fetch media from remote URLs. Upload original media through the private web UI. Synthetic smoke tools remain available. Never infer completion from a queue receipt."
+    ),
     streamable_http_path="/", stateless_http=True, json_response=True,
     transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
 )
 
+# The private web port and prefix are defined in .devstack/project.toml.
+# Keep the origin request-local. Calls outside DevStack get a relative path.
+_review_origin = ContextVar("review_origin", default="")
+
+
+def _review_url(project_id, composition_id, number):
+    return (f"{_review_origin.get()}/fita/web/#/projects/{project_id}"
+            f"/compositions/{composition_id}/versions/{number}")
+
+
+def _edit_link(edit):
+    if edit:
+        edit["review_url"] = _review_url(edit["project_id"], edit["composition_id"], edit["number"])
+    return edit
+
+
+def _job_link(job):
+    rendition = job.get("rendition")
+    if rendition:
+        job["review_url"] = _review_url(
+            rendition["project_id"], rendition["composition_id"], rendition["version"]
+        )
+    return job
+
+
 @mcp.tool()
 async def fita_status() -> dict:
     """Check the current milestone, processing profile and recent worker jobs (read only)."""
-    return {"milestone":"M9","processing":await sync_to_async(configuration.processing)(),"jobs":await sync_to_async(jobs.list_jobs)()}
+    return {"milestone": "M10", "processing": await sync_to_async(configuration.processing)(),
+            "jobs": await list_jobs()}
 
 @mcp.tool()
 async def queue_smoke_job() -> dict:
@@ -46,7 +81,7 @@ async def queue_smoke_job() -> dict:
 @mcp.tool()
 async def list_jobs(offset: StrictInt = 0, limit: StrictInt = 20) -> list[dict]:
     """List active jobs first, then recent completed jobs; page by offset, limit 1–50."""
-    return await sync_to_async(jobs.list_jobs)(offset, limit)
+    return [_job_link(job) for job in await sync_to_async(jobs.list_jobs)(offset, limit)]
 
 
 class ProcessingPatch(TypedDict, total=False):
@@ -103,19 +138,19 @@ async def reuse_source(project_id: str, source_id: str) -> dict:
 @mcp.tool()
 async def get_job(job_id: str) -> dict:
     """Inspect one job, including current stage, progress, error and captured rendition profile."""
-    return await sync_to_async(jobs.get_job)(job_id)
+    return _job_link(await sync_to_async(jobs.get_job)(job_id))
 
 
 @mcp.tool()
 async def cancel_job(job_id: str) -> dict:
     """Cancel a queued job or request cancellation of an active media subprocess. Poll until cancelled."""
-    return await sync_to_async(jobs.cancel)(job_id)
+    return _job_link(await sync_to_async(jobs.cancel)(job_id))
 
 
 @mcp.tool()
 async def retry_job(job_id: str) -> dict:
     """Retry a failed or cancelled job with its original immutable processing profile."""
-    return await sync_to_async(jobs.retry)(job_id)
+    return _job_link(await sync_to_async(jobs.retry)(job_id))
 
 
 @mcp.tool()
@@ -123,7 +158,7 @@ async def purge_job_artifacts(job_id: str, confirm: StrictBool = False) -> dict:
     """Remove generated artifacts of a terminal job only, preserving original media, analysis frame references, recipes and history. Explicit confirmation required."""
     if not confirm:
         raise ValueError("Explicit confirmation required")
-    return await sync_to_async(jobs.purge)(job_id)
+    return _job_link(await sync_to_async(jobs.purge)(job_id))
 
 
 @mcp.tool()
@@ -251,13 +286,13 @@ async def suggest_editorial_edit(project_id: str, source_ids: list[StrictStr],
 @mcp.tool()
 async def export_composition(edit_id: str) -> dict:
     """Explicitly queue final MP4 export of an exact immutable edit version, using the export profile. Poll jobs for completion."""
-    return await sync_to_async(media.queue_rendition)(edit_id, "export")
+    return _job_link(await sync_to_async(media.queue_rendition)(edit_id, "export"))
 
 
 @mcp.tool()
 async def list_edit_renditions(edit_id: str) -> list[dict]:
     """List preview/export states and exact output-frame mappings for one version."""
-    return await sync_to_async(media.edit_renditions)(edit_id)
+    return [_job_link(job) for job in await sync_to_async(media.edit_renditions)(edit_id)]
 
 
 @mcp.tool()
@@ -287,7 +322,10 @@ async def create_project(collection_id: str, name: str) -> dict:
 @mcp.tool()
 async def inspect_project(project_id: str) -> dict:
     """Inspect uploaded source IDs, original durations and composition versions for a project."""
-    return await sync_to_async(media.project_detail)(project_id)
+    detail = await sync_to_async(media.project_detail)(project_id)
+    for composition in detail["compositions"]:
+        _edit_link(composition["latest_version"])
+    return detail
 
 
 class GainKeyframe(TypedDict):
@@ -362,14 +400,21 @@ async def inspect_music_asset(music_id: str) -> dict:
 
 @mcp.tool()
 async def create_composition(project_id: str, name: str, segments: list[Segment], audio: AudioRecipe | None = None, video: VideoRecipe | None = None) -> dict:
-    """Create an immutable version 1 from ordered source segments; start_ms inclusive, end_ms exclusive. Optional speed (0.5–2.0, pitch-preserving audio tempo) OR speed_ramp {start,end,steps: 2–8}, a bounded stepped approximation with each piece at least 250 source ms; no simultaneous fades/zoom on the ramp, freeze_ms (0–10000 output ms holding the final frame with silent original audio), fade_in_ms/fade_out_ms (output milliseconds to/from black and audio silence), independent audio_fade_in_ms/audio_fade_out_ms overrides, transition_out {type: dissolve/slide_left/slide_right, duration_ms: 100–2000} overlaps the next clip and shortens total duration; linked audio crossfades, independent dialogue remains on its absolute output clock; no transition on final clip or involving a ramp, zoom_start/zoom_end (1–2 centered), captions (plain text with original-source timestamps), analysis_id, and per-segment source_gain_db (-60 to +12, overrides global gain). Optional audio.dialogue: up to 16 ordered original-audio cues (source_id, source start_ms/end_ms, output_start_ms, optional analysis_id, source_gain_db, fades and audio_treatment); replaces all linked video audio, gaps silent, [] disables original audio entirely. Use for narration across B-roll/J-L cuts. Optional audio: source_gain_db (-60 to +12, default 0); background with authorized music_id, original start_ms/end_ms, edited output_start_ms/output_end_ms, gain_db (default -18), optional gain_keyframes [{time_ms,gain_db}] (1–32 increasing, first time 0, track playback-relative milliseconds, smooth dB ramps overriding fixed gain), fades in ms, and loop (default false). Alternatively use backgrounds (1–8 tracks, explicit output_start_ms/output_end_ms, ordered non-overlapping intervals, gaps allowed); never provide both. Optional M8 audio.treatment {denoise: auto/off/light/medium/strong, normalize: bool, compress: bool}; an empty treatment object enables conservative auto denoise and normalization. Override per segment with audio_treatment. Optional audio.ducking {enabled, depth_db, attack_ms, release_ms} lowers music only in locally estimated speech intervals. Omit treatment/ducking to preserve legacy behavior; inspect M8 evidence and request reanalysis if missing. Optional video: aspect_ratio 9:16/16:9/1:1/4:5, fit contain/cover, caption_style and output-timed overlays. Segment crop and focus use normalized coordinates; color accepts brightness, exposure, contrast, saturation, temperature, sharpness, monochrome. Captions and overlays accept style and emphasis (zero-based word indices) and explicit word_timings (index,start_ms,end_ms) in the caption's time clock; no inferred word timing, timed emphasis takes precedence over fade animation. Call suggest_source_focus for local static framing evidence. No automatic A/B approval."""
-    return await sync_to_async(media.create_composition)(project_id, name, segments, audio, video)
+    """Start a distinct new composition. For changes to an existing cut, use revise_composition.
+    Create an immutable version 1 from ordered source segments; start_ms inclusive, end_ms exclusive. Optional speed (0.5–2.0, pitch-preserving audio tempo) OR speed_ramp {start,end,steps: 2–8}, a bounded stepped approximation with each piece at least 250 source ms; no simultaneous fades/zoom on the ramp, freeze_ms (0–10000 output ms holding the final frame with silent original audio), fade_in_ms/fade_out_ms (output milliseconds to/from black and audio silence), independent audio_fade_in_ms/audio_fade_out_ms overrides, transition_out {type: dissolve/slide_left/slide_right, duration_ms: 100–2000} overlaps the next clip and shortens total duration; linked audio crossfades, independent dialogue remains on its absolute output clock; no transition on final clip or involving a ramp, zoom_start/zoom_end (1–2 centered), captions (plain text with original-source timestamps), analysis_id, and per-segment source_gain_db (-60 to +12, overrides global gain). Optional audio.dialogue: up to 16 ordered original-audio cues (source_id, source start_ms/end_ms, output_start_ms, optional analysis_id, source_gain_db, fades and audio_treatment); replaces all linked video audio, gaps silent, [] disables original audio entirely. Use for narration across B-roll/J-L cuts. Optional audio: source_gain_db (-60 to +12, default 0); background with authorized music_id, original start_ms/end_ms, edited output_start_ms/output_end_ms, gain_db (default -18), optional gain_keyframes [{time_ms,gain_db}] (1–32 increasing, first time 0, track playback-relative milliseconds, smooth dB ramps overriding fixed gain), fades in ms, and loop (default false). Alternatively use backgrounds (1–8 tracks, explicit output_start_ms/output_end_ms, ordered non-overlapping intervals, gaps allowed); never provide both. Optional M8 audio.treatment {denoise: auto/off/light/medium/strong, normalize: bool, compress: bool}; an empty treatment object enables conservative auto denoise and normalization. Override per segment with audio_treatment. Optional audio.ducking {enabled, depth_db, attack_ms, release_ms} lowers music only in locally estimated speech intervals. Omit treatment/ducking to preserve legacy behavior; inspect M8 evidence and request reanalysis if missing. Optional video: aspect_ratio 9:16/16:9/1:1/4:5, fit contain/cover, caption_style and output-timed overlays. Segment crop and focus use normalized coordinates; color accepts brightness, exposure, contrast, saturation, temperature, sharpness, monochrome. Captions and overlays accept style and emphasis (zero-based word indices) and explicit word_timings (index,start_ms,end_ms) in the caption's time clock; no inferred word timing, timed emphasis takes precedence over fade animation. Call suggest_source_focus for local static framing evidence. No automatic A/B approval."""
+    return _edit_link(await sync_to_async(media.create_composition)(project_id, name, segments, audio, video))
 
 
 @mcp.tool()
-async def revise_composition(composition_id: str, segments: list[Segment], audio: AudioRecipe | None = None, video: VideoRecipe | None = None) -> dict:
-    """Create a new immutable version. Segments support all M9 options and audio.dialogue exactly as in create_composition. Omit audio to preserve the latest audio recipe; pass {} to remove the background and reset global source gain. Segment source_gain_db overrides global; background gain_keyframes ramp smoothly in playback-relative milliseconds. Use background or backgrounds (1–8 ordered tracks with explicit non-overlapping output intervals). Omit video to preserve the latest video recipe; pass {} to reset it. A supplied audio recipe replaces the previous one and is validated against the new duration. M8 treatment and ducking are frozen against completed local analysis for this new version; no approval step."""
-    return await sync_to_async(media.revise_composition)(composition_id, segments, audio, video)
+async def revise_composition(composition_id: str, segments: list[Segment], audio: AudioRecipe | None = None,
+                             video: VideoRecipe | None = None, base_edit_id: str | None = None) -> dict:
+    """Use for follow-up requests. Create a new immutable version in the same composition.
+    Pass the latest edit ID from list_edit_versions as base_edit_id to reject stale changes.
+    Supply the complete ordered segment list including unchanged clips. Segments support all M9 options and audio.dialogue exactly as in create_composition. Omit audio to preserve the latest audio recipe; pass {} to remove the background and reset global source gain. Segment source_gain_db overrides global; background gain_keyframes ramp smoothly in playback-relative milliseconds. Use background or backgrounds (1–8 ordered tracks with explicit non-overlapping output intervals). Omit video to preserve the latest video recipe; pass {} to reset it. A supplied audio recipe replaces the previous one and is validated against the new duration. M8 treatment and ducking are frozen against completed local analysis for this new version; no approval step."""
+    edit = await sync_to_async(media.revise_composition)(
+        composition_id, segments, audio, video, base_edit_id=base_edit_id
+    )
+    return _edit_link(edit)
 
 
 @mcp.tool()
@@ -381,14 +426,18 @@ async def suggest_source_focus(source_id: str, start_ms: StrictInt, end_ms: Stri
 
 @mcp.tool()
 async def list_edit_versions(composition_id: str) -> dict:
-    """Inspect a composition and its most recent immutable edit versions."""
-    return await sync_to_async(media.composition_versions)(composition_id)
+    """Read versions and their private review_url. Use composition.latest_version.id as base_edit_id for revisions."""
+    history = await sync_to_async(media.composition_versions)(composition_id)
+    _edit_link(history["composition"]["latest_version"])
+    for edit in history["versions"]:
+        _edit_link(edit)
+    return history
 
 
 @mcp.tool()
 async def render_composition(edit_id: str) -> dict:
     """Queue a low-resolution rendition of the specified edit version. Poll list_jobs for completion."""
-    return await sync_to_async(media.queue_rendition)(edit_id)
+    return _job_link(await sync_to_async(media.queue_rendition)(edit_id))
 
 
 @mcp.tool()
@@ -426,7 +475,7 @@ async def read_source_analysis(analysis_id: str, offset: StrictInt = 0, limit: S
 
 @mcp.tool()
 async def read_source_transcript(analysis_id: str, offset: StrictInt = 0, limit: StrictInt = 50) -> dict:
-    """Page through locally generated speech transcript segments in original-source milliseconds."""
+    """Page through locally generated speech transcript segments in original-source milliseconds. New analyses include words with estimated start_ms/end_ms and recognition probability. If word timing is unavailable, explicitly reanalyze the source; do not fabricate word boundaries."""
     return await sync_to_async(analysis.transcript_page)(analysis_id, offset, limit)
 
 
@@ -644,7 +693,16 @@ class ProtectedMCP:
         if not await sync_to_async(security.valid)(bearer,resource):
             challenge='Bearer resource_metadata="'+metadata_url(resource,"oauth-protected-resource")+'"'
             return await Response(status_code=401,headers={"WWW-Authenticate":challenge,"Cache-Control":"no-store"})(scope,receive,send)
-        return await self.downstream(scope,receive,send)
+        # Use only the authenticated DevStack resource, never arbitrary request URLs,
+        # credentials, query strings or bearer tokens.
+        origin = ""
+        if u.scheme == "https" and HOST.fullmatch(u.netloc) and u.path == PREFIX:
+            origin = f"https://{u.netloc}:10000"
+        context = _review_origin.set(origin)
+        try:
+            return await self.downstream(scope,receive,send)
+        finally:
+            _review_origin.reset(context)
 
 transport=mcp.streamable_http_app()
 @asynccontextmanager

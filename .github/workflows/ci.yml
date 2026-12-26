@@ -43,9 +43,23 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: docker compose -f .devstack/compose.yaml config -q
-      - run: docker compose -f .devstack/compose.yaml up --build -d --wait --wait-timeout 180
+      - name: Start disposable stack with loopback-only browser access
+        run: |
+          cat > "$RUNNER_TEMP/browser.yaml" <<'YAML'
+          services:
+            web:
+              ports: ["127.0.0.1:18080:8000"]
+              environment:
+                FITA_SECURE_COOKIES: "0"
+          YAML
+          docker compose -f .devstack/compose.yaml -f "$RUNNER_TEMP/browser.yaml" up --build -d --wait --wait-timeout 180
       - run: docker compose -f .devstack/compose.yaml exec -T web python manage.py smoke_worker
       - run: docker compose -f .devstack/compose.yaml exec -T web python manage.py smoke_composition
+      - name: Review real renders in Chrome at phone and Chromebook widths
+        run: |
+          python3 -m venv "$RUNNER_TEMP/review"
+          "$RUNNER_TEMP/review/bin/pip" install playwright==1.56.0
+          "$RUNNER_TEMP/review/bin/python" tests/review_browser.py
       - run: |
           docker compose -f .devstack/compose.yaml restart
           docker compose -f .devstack/compose.yaml exec -T web python manage.py shell -c 'from fita.core.models import Job; assert Job.objects.filter(state="succeeded",kind="synthetic_smoke").exists(); assert Job.objects.filter(state="succeeded",kind="composition_preview").exists(); assert Job.objects.filter(state="succeeded",kind="composition_export").count() >= 2; assert Job.objects.filter(state="succeeded",kind="source_analysis").count() >= 2'

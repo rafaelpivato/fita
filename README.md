@@ -3,6 +3,38 @@
 Self-hosted, AI-assisted video editing. Django / React / SQLite / Huey / FFmpeg.
 See [ROADMAP.md](ROADMAP.md) for the approved milestones.
 
+## M10 — Review a project
+
+**Projects** opens the last project used on this device. Switch projects using the selector.
+Use **Manage** to create or organize a collection or project, or reuse a video.
+**Originals** holds uploads, analysis progress and source previews. **Compositions**
+lists the most recently revised cuts first. Open one to watch, download or render a
+particular version. The player stays on the selected file if a new render arrives.
+
+**Library** holds reusable music. **Activity** shows progress, retry, cancellation
+and cleanup, with links back to the original, music or exact composition version.
+**Settings** groups processing profiles, storage and diagnostics.
+
+### Request another pass
+
+Give ChatGPT the change in natural language. For an existing cut, use MCP
+`list_edit_versions`, then `revise_composition` on the same composition ID with
+the complete ordered segments and the latest edit ID as `base_edit_id`.
+If a newer version already exists, re-read the history and reconcile the request.
+Older clients can omit this guard. Omitted audio and video inherit the latest
+settings. Start a separate composition only for a distinct edit.
+
+Use `render_composition` or `export_composition` for the chosen immutable edit ID.
+Check the job status before reporting completion. The private `review_url`
+opens that version after sign-in, including when the render is still pending.
+It requires private network access to the web service. It grants no permissions.
+
+**Edit decisions** shows stored data. Choose a numbered clip or an audio cue to
+seek. The player uses the file's captured frame boundaries when available and
+falls back to recipe times for older files. Speed ramp pieces appear as one clip.
+To change a cut or its mix, return to ChatGPT. Viewing, seeking and downloading
+leave the original media and version history intact.
+
 ## M0 — Connectivity & Foundation
 
 This initial vertical slice contains a private shared workspace with Django accounts, a separate
@@ -491,4 +523,13 @@ when present. Use this to place narration across B-roll, including J/L cuts.
 All new fields are validated and stored in immutable recipes; preview and export
 share the same timing rules. Omit video/audio on revision to retain the prior
 recipe; pass an empty object to reset. Existing records keep their original
-timing and rendering defaults. The UI redesign remains M10.
+timing and rendering defaults.
+
+### Word-level speech cuts
+
+New source analyses enable faster-whisper word timestamps locally. The existing
+`read_source_transcript` tool returns optional `segments[].words` entries
+containing text, original-source start/end milliseconds and recognition
+probability. An older successful analysis remains immutable and may report
+`word_timing: unavailable`. Reanalyze the desired source explicitly to obtain
+word estimates. Alignment estimates are not guaranteed phoneme boundaries.

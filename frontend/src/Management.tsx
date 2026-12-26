@@ -1,4 +1,5 @@
 import React,{useEffect,useState} from "react";
+import {projectLink, reviewLink} from "./navigation";
 import {MediaPlayer} from "./MediaPlayer";
 
 const url=(path:string)=>new URL(path,document.baseURI).href;
@@ -10,7 +11,7 @@ async function api<T>(path:string,csrf:string,body?:object):Promise<T>{
 }
 type Profile=Record<string,number>;
 type Storage=Record<string,number>;
-type Job={id:string;kind:string;state:string;attempts:number;error:string;created_at:string;source_name:string|null;progress:number;stage:string;cancel_requested:boolean;artifacts_purged:boolean;rendition?:{profile:{width:number;height:number;fps:number}}};
+type Job={id:string;kind:string;state:string;attempts:number;error:string;created_at:string;source_name:string|null;progress:number;stage:string;cancel_requested:boolean;artifacts_purged:boolean;project_id?:string;source_id?:string;music_id?:string;rendition?:{composition_id:string;composition_name:string;project_id:string;version:number;profile:{width:number;height:number;fps:number}}};
 const kinds=["analysis","preview","export"];
 const fields=["width","height","fps"];
 const presets:Record<string,number[]>={"Low":[180,320,8],"SD":[480,854,15],"HD":[720,1280,24],"Full HD":[1080,1920,30]};
@@ -47,7 +48,7 @@ export function StoragePanel({csrf}:{csrf:string}){
  ["Disk free",bytes(storage.disk_free_bytes)+" / "+bytes(storage.disk_total_bytes)],
  ["Jobs eligible for cleanup",String(storage.purgeable_jobs)]
  ].map(([label,value])=><div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>}
- <p>Remove generated output in job history. Originals, completed analysis and edit recipes are retained.</p><button className="quiet" disabled={busy} onClick={()=>void refresh()}>Refresh storage</button></section>
+ <p>Remove generated files in Activity. Originals, completed analysis and edit recipes are retained.</p><button className="quiet" disabled={busy} onClick={()=>void refresh()}>Refresh storage</button></section>
 }
 export function JobHistory({csrf}:{csrf:string}){
  const [rows,setRows]=useState<Job[]>([]),[offset,setOffset]=useState(0),[busy,setBusy]=useState(""),[error,setError]=useState("");
@@ -57,10 +58,14 @@ export function JobHistory({csrf}:{csrf:string}){
  return <section className="panel"><h2>Processing jobs</h2>{error&&<p className="error" role="alert">{error}</p>}{rows.length===0&&<p>No jobs on this page.</p>}{rows.map(j=>{
  const active=["running","queued"].includes(j.state),purge=!active&&!j.artifacts_purged&&!(j.kind==="source_analysis"&&j.state==="succeeded");
  const profile=j.rendition?.profile;
- return <article key={j.id}><div className="job-head"><strong>{j.kind==="composition_preview"?"Composition preview":j.kind==="composition_export"?"Final export":j.kind==="source_analysis"?"Source analysis · "+(j.source_name||"Video"):"Synthetic test"}</strong><span className="state">{j.cancel_requested&&active?"Cancelling":j.state}</span></div>
+ const r=j.rendition;
+ return <article key={j.id}><div className="job-head"><strong>{j.kind==="composition_preview"?"Composition preview":j.kind==="composition_export"?"Final export":j.kind==="source_analysis"?"Source analysis · "+(j.source_name||"Video"):j.music_id?"Music analysis":"Synthetic test"}</strong><span className="state">{j.cancel_requested&&active?"Cancelling":j.state}</span></div>
+ {r?<p><a href={reviewLink(r.project_id,r.composition_id,r.version)}>{r.composition_name} · Review v{r.version} ›</a></p>:
+   j.source_id&&j.project_id?<p><a href={projectLink(j.project_id)+"/originals/"+j.source_id}>Open original ›</a></p>:
+   j.music_id?<p><a href={"#/library/"+j.music_id}>Open track ›</a></p>:null}
  <small>{new Date(j.created_at).toLocaleString()} · {j.attempts} attempt(s){profile&&" · "+profile.width+" × "+profile.height+" · "+profile.fps+" fps"}</small>
  {active&&<><p className="source-meta">{j.stage.replaceAll("_"," ")} · {j.progress}%</p><progress aria-label="Job progress" value={j.progress} max={100}/></>}
- {j.error&&<p className="error">{j.error}</p>}{j.artifacts_purged?<p>Generated files removed.</p>:j.state==="succeeded"&&<MediaPlayer src={url("api/jobs/"+j.id+"/"+(j.kind==="composition_export"?"export":"preview")+".mp4")}/>}
+ {j.error&&<p className="error">{j.error}</p>}{j.artifacts_purged?<p>Generated files removed.</p>:j.kind==="synthetic_smoke"&&j.state==="succeeded"&&<MediaPlayer src={url("api/jobs/"+j.id+"/preview.mp4")}/>}
  <div className="button-row">{active&&!j.cancel_requested&&<button className="quiet" disabled={!!busy} onClick={()=>void act(j,"cancel")}>Cancel</button>}{["failed","cancelled"].includes(j.state)&&<button disabled={!!busy} onClick={()=>void act(j,"retry")}>Retry</button>}{purge&&<button className="quiet" disabled={!!busy} onClick={()=>void act(j,"purge")}>Clear generated files</button>}</div></article>
  })}<div className="button-row"><button className="quiet" disabled={!offset} onClick={()=>setOffset(Math.max(0,offset-20))}>Previous</button><small>Page {offset/20+1}</small><button className="quiet" disabled={rows.length<20} onClick={()=>setOffset(offset+20)}>Next</button></div></section>
 }
