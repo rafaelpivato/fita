@@ -7,8 +7,8 @@ from django.conf import settings
 from django.http import Http404, HttpResponse, JsonResponse, StreamingHttpResponse
 from django.utils.http import content_disposition_header
 from django.views.decorators.http import require_http_methods, require_GET, require_POST
-from . import media
-from .models import SourceAsset
+from . import jobs, media, review
+from .models import Job, SourceAsset
 from .views import _authenticated, _body, _not_auth
 
 RANGE = re.compile(r"bytes=(\d*)-(\d*)\Z")
@@ -23,7 +23,7 @@ def collections(request):
     if not _authenticated(request):
         return _not_auth()
     if request.method == "GET":
-        return JsonResponse({"collections": media.collections()})
+        return JsonResponse({"collections": media.collections(limit=None)})
     try:
         return JsonResponse(media.create_collection(_body(request).get("name")), status=201)
     except media.MediaError as exc:
@@ -35,7 +35,7 @@ def projects(request):
     if not _authenticated(request):
         return _not_auth()
     if request.method == "GET":
-        return JsonResponse({"projects": media.projects()})
+        return JsonResponse({"projects": media.projects(limit=None)})
     try:
         payload = _body(request)
         return JsonResponse(media.create_project(payload.get("collection_id"), payload.get("name")), status=201)
@@ -48,7 +48,17 @@ def project(request, identifier):
     if not _authenticated(request):
         return _not_auth()
     try:
-        return JsonResponse(media.project_detail(identifier))
+        return JsonResponse(review.project_detail(identifier))
+    except media.MediaError as exc:
+        return _error(exc)
+
+
+@require_GET
+def versions(request, identifier):
+    if not _authenticated(request):
+        return _not_auth()
+    try:
+        return JsonResponse(review.versions(identifier), headers={"Cache-Control": "private, no-store"})
     except media.MediaError as exc:
         return _error(exc)
 
@@ -130,6 +140,21 @@ def original(request, identifier):
     except SourceAsset.DoesNotExist:
         raise Http404 from None
     return serve_media(request, media.source_path(source.id), source.mime_type, source.name)
+
+
+@require_http_methods(["GET", "HEAD"])
+def thumbnail(request, identifier):
+    if not _authenticated(request):
+        return _not_auth()
+    # A newer analysis might still be running or have lost its files.
+    candidates = Job.objects.filter(analysis__source_id=identifier, state=Job.State.SUCCEEDED,
+                                    artifacts_purged_at__isnull=True).order_by("-analysis__number")
+    for job_id in candidates.values_list("pk", flat=True):
+        try:
+            return serve_media(request, jobs.artifact_dir(job_id) / "frame-000.png", "image/png")
+        except (Http404, FileNotFoundError):
+            continue
+    raise Http404
 
 
 @require_POST

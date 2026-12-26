@@ -83,7 +83,7 @@ def _not_auth():
 def status(request):
     if not _authenticated(request):
         return _not_auth()
-    return JsonResponse({"milestone":"M9","processing":configuration.processing(),"jobs":jobs.list_jobs()})
+    return JsonResponse({"milestone":"M10","processing":configuration.processing(),"jobs":jobs.list_jobs()})
 
 @require_http_methods(["GET","POST"])
 def queue(request):
