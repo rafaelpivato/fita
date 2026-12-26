@@ -8,26 +8,25 @@ permissions:
 jobs:
   backend:
     runs-on: ubuntu-latest
+    # Match the Python and native ABI used by the deployed Dockerfile rather
+    # than inheriting a changing Ubuntu runner's MediaPipe dependencies.
+    container: python:3.12-slim-bookworm
+    env:
+      FITA_DATA_DIR: /tmp/fita-test
+      FITA_SECURE_COOKIES: "0"
+      FITA_VISION_MODELS_DIR: /tmp/fita-models
+      FITA_TEST_VISION_MODELS: "1"
     steps:
+      - run: apt-get update && apt-get install -y --no-install-recommends git ffmpeg fonts-dejavu-core libgl1 libegl1 libgles2 libglib2.0-0 libportaudio2
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-          cache: pip
-          cache-dependency-path: |
-            backend/requirements.txt
-            backend/requirements-dev.txt
-      - run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-dejavu-core libgl1 libegl1 libgles2 libglib2.0-0 libportaudio2
       - run: pip install -r backend/requirements-dev.txt
-      - run: python -m fita.core.model_assets "$RUNNER_TEMP/fita-models"
+      - name: Provision and verify both native vision models
+        run: |
+          python -m fita.core.model_assets "$FITA_VISION_MODELS_DIR"
+          python -m fita.core.detectors verify "$FITA_VISION_MODELS_DIR"
         working-directory: backend
       - run: python manage.py check && python manage.py makemigrations --check --dry-run && python manage.py test
         working-directory: backend
-        env:
-          FITA_DATA_DIR: ${{ runner.temp }}/fita-test
-          FITA_SECURE_COOKIES: "0"
-          FITA_VISION_MODELS_DIR: ${{ runner.temp }}/fita-models
-          FITA_TEST_VISION_MODELS: "1"
   frontend:
     runs-on: ubuntu-latest
     steps:

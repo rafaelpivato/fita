@@ -55,8 +55,9 @@ class AnalysisTests(TransactionTestCase):
         self.assertEqual(result["intelligence"]["highlight_count"], 0)
         if os.environ.get("FITA_TEST_VISION_MODELS") == "1":
             for kind in ("face", "pose"):
-                self.assertEqual(result["intelligence"]["detectors"][kind]["state"], "completed")
-                self.assertGreater(result["intelligence"]["detectors"][kind]["samples"], 0)
+                diagnostic = result["intelligence"]["detectors"][kind]
+                self.assertEqual(diagnostic["state"], "completed", f"{kind} detector: {diagnostic}")
+                self.assertGreater(diagnostic["samples"], 0, f"{kind} detector: {diagnostic}")
         self.assertEqual(result["metadata"]["sha256"], hashlib.sha256(self.data).hexdigest())
         self.assertEqual(result["silences"], [{"start_ms": 0, "end_ms": 2000}])
         self.assertTrue(any(abs(x["timestamp_ms"]-1000)<=250 for x in result["scenes"]), result["scenes"])
