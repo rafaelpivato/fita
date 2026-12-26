@@ -75,3 +75,18 @@ class ReviewMCPTests(TransactionTestCase):
         self.assertEqual(self.call("fita_status")["jobs"][0]["review_url"], url + "1")
         self.assertEqual(self.mcp._review_url(project_id, cid, 1),
                          f"/fita/web/#/projects/{project_id}/compositions/{cid}/versions/1")
+
+    def test_cleanup_requires_reviewed_revision_and_explicit_confirmation(self):
+        project_id = str(self.project.pk)
+        selection = {"project_ids": [project_id]}
+        plan = self.call("preview_media_cleanup", selection=selection)
+        self.assertEqual(plan["counts"]["sources"], 1)
+        self.assertIn("confirmation", self.call("apply_media_cleanup", error=True,
+                     selection=selection, revision=plan["revision"]))
+        self.assertIn("changed", self.call("apply_media_cleanup", error=True,
+                     selection=selection, revision="wrong", confirm=True))
+        self.assertTrue(Project.objects.filter(pk=project_id).exists())
+        result = self.call("apply_media_cleanup", selection=selection,
+                           revision=plan["revision"], confirm=True)
+        self.assertEqual(result["status"], "completed")
+        self.assertFalse(Project.objects.filter(pk=project_id).exists())

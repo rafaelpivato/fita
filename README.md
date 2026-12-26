@@ -533,3 +533,36 @@ containing text, original-source start/end milliseconds and recognition
 probability. An older successful analysis remains immutable and may report
 `word_timing: unavailable`. Reanalyze the desired source explicitly to obtain
 word estimates. Alignment estimates are not guaranteed phoneme boundaries.
+
+### Media cleanup through MCP
+
+Use existing collection/project inspection and `list_cleanup_candidates(kind)`
+(`sources`, `music`, `jobs`, or `pending`) to find candidates. These are
+advisory results, not automatic deletion rules. Successful rendered previews
+and exports may still be valuable. Completed source-analysis artifacts cannot
+be purged individually.
+
+1. Call `preview_media_cleanup(selection)` with explicit IDs, e.g.
+   `{"project_ids": ["…"], "job_ids": ["…"]}`. Other selection keys are
+   `collection_ids`, `source_ids`, `music_ids`, and `pending_ids`.
+   The response lists affected entities (including every version of deleted
+   projects), estimated on-disk bytes, and blockers.
+2. Review the exact plan with the owner. An original reused in a retained
+   project or a source/music track referenced by any retained edit version
+   cannot be deleted. Remove only unused aliases or explicitly select all
+   dependent projects if the owner really wants to delete them. Cancel/wait
+   for active jobs before previewing again.
+3. Only after explicit owner confirmation, call `apply_media_cleanup` with the
+   identical selection, returned revision and `confirm: true`. A changed
+   plan is rejected. Job-only cleanup preserves recipes and history; project
+   and collection deletion permanently removes their contained metadata.
+   No automatic age-based deletion or arbitrary path deletion is performed.
+4. Check the receipt. A partial cleanup exposes failed job purges and pending
+   filesystem cleanup IDs. Preview a new selection of those IDs before retrying.
+   Pending directory removals survive process restarts, and can also be found
+   using `list_cleanup_candidates("pending")`. A receipt's byte estimate is
+   not a guarantee of disk space recovered.
+
+Music and source imports still use the private web UI. A collection deletion
+does not delete shared/global music, unless the owner explicitly selects that
+music and no retained edit refers to it.
