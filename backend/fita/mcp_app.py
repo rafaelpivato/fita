@@ -17,7 +17,7 @@ from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.routing import Route, Mount
-from fita.core import jobs, security, media, analysis, editorial, music, catalog, configuration, storage, intelligence, music_analysis, cleanup
+from fita.core import jobs, security, media, analysis, editorial, music, catalog, configuration, storage, intelligence, music_analysis, cleanup, delivery
 from typing_extensions import TypedDict, NotRequired
 from pydantic import StrictInt, StrictStr, StrictFloat, StrictBool
 from fita.core.models import Job
@@ -36,7 +36,7 @@ mcp = FastMCP(
         "read the latest version again and reconcile the request before retrying. "
         "Use create_composition only for a distinct new composition. "
         "Share the exact version's review_url for private web review. A link does not imply render completion. "
-        "Create/revise immutable compositions with speed, freeze, stepped speed_ramp, transition_out, independent audio.dialogue, video aspect ratio/fit, crop/focus, color, caption styles and timed overlays. Use suggest_source_focus for local static framing suggestions; no subject tracking. Use inspect_source_audio, suggest_audio_treatment and inspect_audio_mix for local audio treatment and speech-aware ducking; use audio.treatment and audio.ducking in create/revise recipes, with optional per-segment audio_treatment. One preview, no approval A/B. Older sources may require reanalysis. Also use local source motion, face/pose-change, framing, blur and acoustic peak evidence; request versioned reanalysis of older videos; list project highlights, inspect music beats and suggest read-only highlight montages. Scores are heuristic, not emotion or semantic labels. manage collections and projects, reuse source originals by reference, set analysis/preview/export profiles, inspect job progress, cancel/retry interrupted jobs and explicitly purge generated outputs; inspect storage. inspect collections/projects, automatic source analysis, transcripts, scenes, silence intervals and timestamped frames; propose silence cuts and captions, create/revise immutable recipes with fades and centered zoom, preview and explicitly export. Search the bundled music catalog and local music library, inspect provenance, import a bundled track only after explicit owner approval, and mix one or multiple sequential background tracks with per-segment source gain and background gain keyframes for speech-aware volume ramps. Upload authorized audio only through the private web UI. Never fetch media from remote URLs. Upload original media through the private web UI. Synthetic smoke tools remain available. For destructive media cleanup, use list_cleanup_candidates or inspect collections/projects, preview_media_cleanup with explicit IDs, show the owner the impact and blockers, then apply_media_cleanup with the same selection, revision and explicit owner confirmation. Never delete shared or referenced media or assume a preview is permission. Never infer completion from a queue receipt."
+        "Create/revise immutable compositions with speed, freeze, stepped speed_ramp, transition_out, independent audio.dialogue, video aspect ratio/fit, crop/focus, color, caption styles and timed overlays. Use suggest_source_focus for local static framing suggestions; no subject tracking. Use inspect_source_audio, suggest_audio_treatment and inspect_audio_mix for local audio treatment and speech-aware ducking; use audio.treatment and audio.ducking in create/revise recipes, with optional per-segment audio_treatment. One preview, no approval A/B. Older sources may require reanalysis. Also use local source motion, face/pose-change, framing, blur and acoustic peak evidence; request versioned reanalysis of older videos; list project highlights, inspect music beats and suggest read-only highlight montages. Scores are heuristic, not emotion or semantic labels. manage collections and projects, reuse source originals by reference, set analysis/preview/export profiles, inspect job progress, cancel/retry interrupted jobs and explicitly purge generated outputs; inspect storage. inspect collections/projects, automatic source analysis, transcripts, scenes, silence intervals and timestamped frames; propose silence cuts and captions, create/revise immutable recipes with fades and centered zoom, preview and explicitly export. Search the bundled music catalog and local music library, inspect provenance, import a bundled track only after explicit owner approval, and mix one or multiple sequential background tracks with per-segment source gain and background gain keyframes for speech-aware volume ramps. Upload authorized audio only through the private web UI. Never fetch media from remote URLs. Upload original media through the private web UI. Synthetic smoke tools remain available. For destructive media cleanup, use list_cleanup_candidates or inspect collections/projects, preview_media_cleanup with explicit IDs, show the owner the impact and blockers, then apply_media_cleanup with the same selection, revision and explicit owner confirmation. Never delete shared or referenced media or assume a preview is permission. Use inspect_speech_delivery on completed transcripts for timestamped candidate takes, repetitions, pauses and possible filler tokens; these are local heuristics, not sentiment or speaker-confidence scores. Set a project transcription_language via create_project or update_project (auto by default). Use retry_source_analysis with language=pt, en or auto for a per-video override, or language=project to resume inheritance. Prior analyses remain immutable. Never infer completion from a queue receipt."
     ),
     streamable_http_path="/", stateless_http=True, json_response=True,
     transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
@@ -124,9 +124,10 @@ async def rename_collection(collection_id: str, name: str) -> dict:
 
 
 @mcp.tool()
-async def update_project(project_id: str, name: str | None = None, collection_id: str | None = None) -> dict:
-    """Rename and/or move a project to another collection without moving source bytes."""
-    return await sync_to_async(media.update_project)(project_id,name,collection_id)
+async def update_project(project_id: str, name: str | None = None, collection_id: str | None = None,
+                         transcription_language: StrictStr | None = None) -> dict:
+    """Rename, move, or set a project's transcription language (auto, pt/pt-BR, en). Language updates apply to new analyses following the project default; existing analyses and per-video overrides remain unchanged."""
+    return await sync_to_async(media.update_project)(project_id, name, collection_id, transcription_language)
 
 
 @mcp.tool()
@@ -336,14 +337,14 @@ async def create_collection(name: str) -> dict:
 
 @mcp.tool()
 async def list_projects() -> list[dict]:
-    """List projects and their collection IDs."""
+    """List projects, collection IDs and the project transcription language settings."""
     return await sync_to_async(media.projects)()
 
 
 @mcp.tool()
-async def create_project(collection_id: str, name: str) -> dict:
-    """Create a project in an existing collection."""
-    return await sync_to_async(media.create_project)(collection_id, name)
+async def create_project(collection_id: str, name: str, transcription_language: StrictStr = "auto") -> dict:
+    """Create a project with a default transcription language (auto, pt/pt-BR, en)."""
+    return await sync_to_async(media.create_project)(collection_id, name, transcription_language)
 
 
 @mcp.tool()
@@ -507,6 +508,13 @@ async def read_source_transcript(analysis_id: str, offset: StrictInt = 0, limit:
 
 
 @mcp.tool()
+async def inspect_speech_delivery(analysis_id: str, start_ms: StrictInt = 0, end_ms: StrictInt | None = None,
+                                  take_gap_ms: StrictInt = 800) -> dict:
+    """Read-only candidate takes, aligned gaps, possible language-specific filler words and exact repeated phrases from a completed local transcript. Windows up to 120 seconds, original-source timestamps; legacy transcripts have coarse segment timing. No new job, automatic edit, emotion inference or quality ranking. GPT selects takes using this evidence and the user's request."""
+    return await sync_to_async(delivery.inspect)(analysis_id, start_ms, end_ms, take_gap_ms)
+
+
+@mcp.tool()
 async def get_source_frame(analysis_id: str, frame_index: StrictInt) -> Image:
     """Return one representative PNG frame from a completed analysis. Inspect its frame index for original-source timestamp."""
     path = await sync_to_async(analysis.frame_path)(analysis_id, frame_index)
@@ -514,9 +522,9 @@ async def get_source_frame(analysis_id: str, frame_index: StrictInt) -> Image:
 
 
 @mcp.tool()
-async def retry_source_analysis(source_id: str) -> dict:
-    """Queue a new immutable analysis version, or return the currently queued/running version."""
-    return await sync_to_async(analysis.queue_analysis)(source_id)
+async def retry_source_analysis(source_id: str, language: StrictStr | None = None) -> dict:
+    """Queue a new immutable analysis version. Optional language auto, pt (pt-BR) or en sets a persistent per-video override; project removes the override and follows the project default. Omitted keeps an explicit override, otherwise follows the current project default. An active job must finish or be cancelled before changing language."""
+    return await sync_to_async(analysis.queue_analysis)(source_id, language=language)
 
 
 

@@ -73,6 +73,8 @@ class Project(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     collection = models.ForeignKey(Collection, on_delete=models.PROTECT, related_name="projects")
     name = models.CharField(max_length=120)
+    transcription_language = models.CharField(
+        max_length=4, default="auto", choices=[("auto", "Automatic"), ("pt", "Portuguese (Brazil)"), ("en", "English")])
     created_at = models.DateTimeField(auto_now_add=True)
 
 

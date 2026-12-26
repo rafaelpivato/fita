@@ -90,3 +90,43 @@ class ReviewMCPTests(TransactionTestCase):
                            revision=plan["revision"], confirm=True)
         self.assertEqual(result["status"], "completed")
         self.assertFalse(Project.objects.filter(pk=project_id).exists())
+
+    def test_speech_delivery_and_explicit_language_are_available_through_mcp(self):
+        from .models import AssetAnalysis, Job
+        source_id = self.segments[0]["source_id"]
+        row = AssetAnalysis.objects.create(source_id=source_id, number=1, profile={},
+            result={"transcript":{"status":"completed","language":"en","segments":[
+                {"start_ms":100,"end_ms":500,"text":"Hello","words":[
+                    {"start_ms":100,"end_ms":500,"text":"Hello","probability":.9}]}]}})
+        Job.objects.create(analysis=row, kind="source_analysis", state="succeeded")
+        evidence = self.call("inspect_speech_delivery", analysis_id=str(row.pk))
+        self.assertEqual(evidence["takes"][0]["recognized_text"],"Hello")
+        self.assertEqual(evidence["word_timing"],"estimated")
+        self.assertEqual(Job.objects.count(),1)
+        with patch("fita.core.jobs.process_job"):
+            queued = self.call("retry_source_analysis", source_id=source_id, language="pt-BR")
+        self.assertEqual(queued["language_requested"],"pt")
+        self.assertIn("already queued", self.call("retry_source_analysis", error=True,
+                    source_id=source_id, language="en"))
+
+    def test_project_language_is_exposed_and_video_override_is_independent(self):
+        pid = str(self.project.pk)
+        source_id = self.segments[0]["source_id"]
+        self.assertEqual(self.call("inspect_project",project_id=pid)["project"]["transcription_language"],"auto")
+        self.assertEqual(self.call("update_project",project_id=pid,transcription_language="pt-BR")["transcription_language"],"pt")
+        new = self.call("create_project",collection_id=str(self.project.collection_id),
+                        name="English",transcription_language="en")
+        self.assertEqual(new["transcription_language"],"en")
+        with patch("fita.core.jobs.process_job"):
+            queued = self.call("retry_source_analysis",source_id=source_id)
+        self.assertEqual((queued["language_requested"],queued["language_origin"]),("pt","project"))
+        from .models import Job
+        Job.objects.filter(pk=queued["job_id"]).update(state="failed")
+        with patch("fita.core.jobs.process_job"):
+            overridden = self.call("retry_source_analysis",source_id=source_id,language="en")
+        self.assertEqual((overridden["language_requested"],overridden["language_origin"]),("en","source"))
+        self.assertEqual(self.call("inspect_project",project_id=pid)["project"]["transcription_language"],"pt")
+        Job.objects.filter(pk=overridden["job_id"]).update(state="failed")
+        with patch("fita.core.jobs.process_job"):
+            reset = self.call("retry_source_analysis",source_id=source_id,language="project")
+        self.assertEqual((reset["language_requested"],reset["language_origin"]),("pt","project"))

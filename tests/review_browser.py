@@ -65,4 +65,24 @@ if __name__ == "__main__":
             review(page, *viewport)
         assert not errors, errors
         assert not writes, writes
+        # Project language is a separate editable preference. Verify the
+        # save, reload, and reset flow on the disposable test project.
+        page.set_viewport_size({"width": 390, "height": 844})
+        page.get_by_role("link", name="Projects", exact=True).click()
+        page.get_by_role("link", name="Manage", exact=True).click()
+        language = page.get_by_role("combobox", name="Project transcription language", exact=True)
+        expect(language).to_have_value("auto")
+        language.select_option("pt")
+        page.get_by_role("button", name="Save language", exact=True).click()
+        expect(page.get_by_text("Project language saved.", exact=True)).to_be_visible()
+        page.reload()
+        expect(language).to_have_value("pt")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        language.select_option("auto")
+        page.get_by_role("button", name="Save language", exact=True).click()
+        expect(page.get_by_text("Project language saved.", exact=True)).to_be_visible()
+        page.reload()
+        expect(language).to_have_value("auto")
+        assert not errors, errors
+        print("PASS Project language preference persists and resets")
         browser.close()

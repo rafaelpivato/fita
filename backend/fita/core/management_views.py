@@ -29,7 +29,8 @@ def rename_collection(request, identifier):
 @managed
 def update_project(request, identifier):
     data = _body(request)
-    return JsonResponse(media.update_project(identifier, data.get("name"), data.get("collection_id")))
+    return JsonResponse(media.update_project(identifier, data.get("name"), data.get("collection_id"),
+                                             data.get("transcription_language")))
 
 
 @require_POST

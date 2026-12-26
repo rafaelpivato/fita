@@ -566,3 +566,53 @@ be purged individually.
 Music and source imports still use the private web UI. A collection deletion
 does not delete shared/global music, unless the owner explicitly selects that
 music and no retained edit refers to it.
+
+### Speech delivery review through MCP
+
+Fita keeps local multilingual Whisper automatic language detection by default.
+Each project has a `transcription_language` preference: `auto`, `pt`
+(Brazilian Portuguese), or `en`. All existing projects initially default to
+`auto`. Choose this when creating a project or in **Projects → Manage**;
+MCP `create_project` and `update_project` accept the same field. New uploads,
+linked originals and new analyses without a video override capture the
+project's current setting.
+
+If a particular recording needs a different language, request a new immutable
+analysis with `retry_source_analysis(source_id, language="pt")`, `"en"`,
+or `"auto"`. This sets a per-video override that persists on subsequent new
+analyses when language is omitted. Use `language="project"` to remove the
+override and resume inheritance. An active analysis cannot change language or
+override mode in place; retrying the same failed job preserves its captured
+profile. Changing a project setting never rewrites old results, queued
+profiles or existing edits. Responses expose the requested language,
+recognized language and whether the setting came from the project or video.
+Legacy explicit pt/en profiles remain overrides; old auto profiles without
+provenance follow the project on their next new analysis. This is language
+selection, not translation or a guarantee of recognition accuracy for
+accents or background noise.
+
+For short talking-head videos with multiple attempts:
+
+1. Inspect the completed analysis and read its transcript as needed.
+2. Call `inspect_speech_delivery(analysis_id, start_ms=0)`. It reads existing
+   transcript and acoustic evidence without decoding media, creating a job,
+   downloading a model, or modifying anything. Select intervals up to 120
+   seconds (use `window.next_start_ms` to inspect a longer recording).
+3. Compare gap-based candidate takes, observed words per minute, possible
+   English/Portuguese filler tokens, exact repeated 3–8-word phrases, and
+   transcript gaps with measured acoustic-silence overlap. Tune
+   `take_gap_ms` (400–3000 ms; default 800) if needed. Source-wide speech RMS
+   and peak levels are included where available.
+4. Use these hints plus the script, timestamped transcript and original
+   media context to choose a coherent, natural edit. Preserve complete
+   thoughts and avoid automatically deleting every reported filler or gap.
+
+Word boundaries and recognition probabilities are Whisper estimates.
+Older analyses without word alignment have segment-level evidence only; no
+word boundary is fabricated. Exact repeated phrases may miss paraphrases or
+stutters. Filler tokens may be ordinary words and pauses may be intentional.
+This is **not** emotion, sentiment, speaker-confidence, or delivery-quality
+classification. The GPT editor still selects the takes; there is no automatic
+composition or A/B approval flow. Existing audio-quality measurements are
+source-wide, not per-take vocal-energy metrics. Consider optional heavier
+analysis only after measuring real workloads (issue #18).
