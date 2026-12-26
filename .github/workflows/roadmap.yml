@@ -42,8 +42,19 @@ jobs:
               const start = headings[i].index + headings[i][0].length;
               const end = i + 1 < headings.length ? headings[i + 1].index : roadmap.length;
               const description = roadmap.slice(start, end).trim();
-              if (existing.some(m => m.title === title)) {
-                core.info('Already registered: ' + title);
+              const current = existing.find(m => m.title === title);
+              if (current) {
+                // Refresh only the explicitly revised M7 scope; preserve all other milestones.
+                if (title === 'M7 — Audiovisual Intelligence' && current.description !== description) {
+                  const { data } = await github.rest.issues.updateMilestone({
+                    ...context.repo,
+                    milestone_number: current.number,
+                    description
+                  });
+                  core.info('Updated ' + title + ': ' + data.html_url);
+                } else {
+                  core.info('Already registered: ' + title);
+                }
                 continue;
               }
               const { data } = await github.rest.issues.createMilestone({
