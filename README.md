@@ -188,9 +188,12 @@ profile (default 360 × 640, 12 fps vs. 180 × 320, 8 fps preview). The private
 web UI provides the latest version's previews and an export/download action.
 `list_edit_renditions(edit_id)` returns job states and captured output
 profiles (including exact frame boundaries for cuts and captions). Each
-profile rounds segment lengths up to whole frames, and captions map to frame
-boundaries. At low frame rates, sub-frame captions can disappear and
-fade lengths are quantized. The worker checks the encoded frame count.
+new profile maps cumulative cut timestamps to the nearest output frame, with at least
+one frame per segment, so independent rounding cannot accumulate drift against
+the continuous audio clock. Existing rendition profiles remain immutable.
+Captions, fades and video boundaries are quantized; music cues are clipped to
+the actual output duration. At very low output FPS, the one-frame minimum
+can require more timing deviation or a longer rendition. The worker checks the encoded frame count.
 Captions are burned in with a fixed style; their wording and timing can
 be corrected through a new version. Existing versions and original files
 are unchanged. No new audio is generated or added. Final exports preserve
