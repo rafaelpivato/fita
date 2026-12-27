@@ -9,8 +9,8 @@ from django.core.files import File
 from .models import MusicAsset
 
 ROOT = Path(__file__).resolve().parent / "music_catalog"
-MOODS = ("rhythmic", "upbeat", "calm", "suspenseful", "neutral")
-FIELDS = {"creator", "permissions", "source_url", "attribution", "permitted_uses", "mood", "bpm", "tags"}
+MOODS = ("rhythmic", "upbeat", "calm", "suspenseful", "neutral", "urban", "party", "energetic", "playful", "lifestyle")
+FIELDS = {"creator", "permissions", "source_url", "attribution", "permitted_uses", "mood", "genre", "energy", "bpm", "tags"}
 
 
 def matches(item, query="", mood=""):
@@ -30,6 +30,9 @@ def owner_metadata(value):
         if key == "bpm":
             if type(item) is not int or not 20 <= item <= 300:
                 raise MediaError("BPM must be between 20 and 300")
+        elif key == "energy":
+            if type(item) is not int or not 1 <= item <= 5:
+                raise MediaError("Energy must be between 1 and 5")
         elif key == "tags":
             if not isinstance(item, list) or len(item) > 12 or any(
                 not isinstance(tag, str) or not 0 < len(tag.strip()) <= 40 for tag in item
@@ -47,6 +50,8 @@ def owner_metadata(value):
                         raise ValueError
                 except ValueError:
                     raise MediaError("Source URL must be an HTTP(S) reference") from None
+            if key == "genre" and len(item) > 80:
+                raise MediaError("Genre must be at most 80 characters")
             if key == "mood" and item and item not in MOODS:
                 raise MediaError("Unknown music mood")
         if item not in ("", []):

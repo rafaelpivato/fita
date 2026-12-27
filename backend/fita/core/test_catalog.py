@@ -37,6 +37,9 @@ class CatalogTests(TransactionTestCase):
         self.assertFalse(MusicAsset.objects.exists())
         self.assertEqual(len(catalog.listing("gentle", "calm")), 1)
         self.assertEqual(catalog.listing("missing"), [])
+        self.assertEqual(len(catalog.listing("Brazilian funk", "party")), 1)
+        self.assertEqual(len(catalog.listing("hip-hop", "urban")), 1)
+        self.assertEqual(len(tracks), 11)
         for track in tracks:
             self.assertIsNone(track["music_id"])
             entry = catalog.find(track["id"])
@@ -92,12 +95,13 @@ class CatalogTests(TransactionTestCase):
         self.assertFalse(MusicAsset.objects.exists())
         self.assertFalse(list((self.root/"music").glob("*")))
         metadata = {"creator": "Owner", "permissions": "Own recording", "bpm": 100,
-                    "tags": ["warm"], "source_url": "https://example.com/source", "mood": "neutral"}
+                    "tags": ["warm"], "source_url": "https://example.com/source", "mood": "neutral",
+                    "genre": "Indie", "energy": 3}
         response = self.client.post("/api/music", {"file": SimpleUploadedFile("audio.mp3", catalog.file_for(track).read_bytes()),
             "authorized": "true", "metadata": json.dumps(metadata)}, HTTP_X_CSRFTOKEN=self.csrf)
         self.assertEqual(response.status_code, 201, response.content)
         self.assertEqual(response.json()["metadata"], {"origin": "owner_upload", **metadata})
         self.assertEqual(music.library("warm")[0]["id"], response.json()["id"])
-        for invalid in ({"origin":"bundled_generated"}, {"source_url":"javascript:alert(1)"}, {"bpm":True}, {"tags":[""]}):
+        for invalid in ({"origin":"bundled_generated"}, {"source_url":"javascript:alert(1)"}, {"bpm":True}, {"energy":True}, {"energy":6}, {"genre":"x"*81}, {"tags":[""]}):
             with self.assertRaises(media.MediaError):
                 catalog.owner_metadata(invalid)

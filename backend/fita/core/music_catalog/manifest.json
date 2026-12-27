@@ -103,5 +103,147 @@
         "speech"
       ]
     }
+  },
+  {
+    "id": "after-hours-v1",
+    "name": "After Hours",
+    "filename": "after-hours-v1.mp3",
+    "duration_ms": 39840,
+    "size_bytes": 637868,
+    "sha256": "82f349e18818c5c11f7d9606c3cf32ec5d0079d5441cd579879b52b1bf51ead7",
+    "metadata": {
+      "origin": "bundled_generated",
+      "creator": "Fita discovery catalog — OpenAI Sound",
+      "permissions": "Original AI-generated audio prepared for the Fita starter catalog; no third-party recordings intentionally used. Confirm that your intended use is permitted.",
+      "permitted_uses": "Intended for background audio in the owner's video projects, subject to applicable terms and rights. No guarantee of clearance for every use.",
+      "attribution": "AI-generated with OpenAI Sound; keep this provenance record.",
+      "mood": "urban",
+      "tags": [
+        "confident",
+        "bass",
+        "groove",
+        "speech"
+      ],
+      "genre": "Hip-hop",
+      "energy": 4
+    }
+  },
+  {
+    "id": "rio-bounce-v1",
+    "name": "Rio Bounce",
+    "filename": "rio-bounce-v1.mp3",
+    "duration_ms": 45024,
+    "size_bytes": 720812,
+    "sha256": "653bf29509b02b0ce57f5343d79907e0fa08e8644d850e8fe8ce6382d15fc4b1",
+    "metadata": {
+      "origin": "bundled_generated",
+      "creator": "Fita discovery catalog — OpenAI Sound",
+      "permissions": "Original AI-generated audio prepared for the Fita starter catalog; no third-party recordings intentionally used. Confirm that your intended use is permitted.",
+      "permitted_uses": "Intended for background audio in the owner's video projects, subject to applicable terms and rights. No guarantee of clearance for every use.",
+      "attribution": "AI-generated with OpenAI Sound; keep this provenance record.",
+      "mood": "party",
+      "tags": [
+        "dance",
+        "percussion",
+        "urban",
+        "party"
+      ],
+      "genre": "Brazilian funk",
+      "energy": 5
+    }
+  },
+  {
+    "id": "neon-rush-v1",
+    "name": "Neon Rush",
+    "filename": "neon-rush-v1.mp3",
+    "duration_ms": 43728,
+    "size_bytes": 700076,
+    "sha256": "d90d73da738c8794c40880cc44e604e4c9f5a2312c6ac3b31399e472f774ad87",
+    "metadata": {
+      "origin": "bundled_generated",
+      "creator": "Fita discovery catalog — OpenAI Sound",
+      "permissions": "Original AI-generated audio prepared for the Fita starter catalog; no third-party recordings intentionally used. Confirm that your intended use is permitted.",
+      "permitted_uses": "Intended for background audio in the owner's video projects, subject to applicable terms and rights. No guarantee of clearance for every use.",
+      "attribution": "AI-generated with OpenAI Sound; keep this provenance record.",
+      "mood": "energetic",
+      "tags": [
+        "dance",
+        "electronic",
+        "modern"
+      ],
+      "genre": "House / electronic pop",
+      "energy": 5
+    }
+  },
+  {
+    "id": "side-eye-v1",
+    "name": "Side Eye",
+    "filename": "side-eye-v1.mp3",
+    "duration_ms": 42408,
+    "size_bytes": 678956,
+    "sha256": "259ae23d9721512488ea3581f14f065dc99f0297fed25e90a383be7bdbba7b24",
+    "metadata": {
+      "origin": "bundled_generated",
+      "creator": "Fita discovery catalog — OpenAI Sound",
+      "permissions": "Original AI-generated audio prepared for the Fita starter catalog; no third-party recordings intentionally used. Confirm that your intended use is permitted.",
+      "permitted_uses": "Intended for background audio in the owner's video projects, subject to applicable terms and rights. No guarantee of clearance for every use.",
+      "attribution": "AI-generated with OpenAI Sound; keep this provenance record.",
+      "mood": "playful",
+      "tags": [
+        "cheeky",
+        "funk",
+        "groove",
+        "speech"
+      ],
+      "genre": "Funk groove",
+      "energy": 3
+    }
+  },
+  {
+    "id": "golden-hour-v1",
+    "name": "Golden Hour",
+    "filename": "golden-hour-v1.mp3",
+    "duration_ms": 30024,
+    "size_bytes": 480812,
+    "sha256": "369285da26a9016f62845977850c65e65bf2828c692396286542382f4cf8f96e",
+    "metadata": {
+      "origin": "bundled_generated",
+      "creator": "Fita discovery catalog — OpenAI Sound",
+      "permissions": "Original AI-generated audio prepared for the Fita starter catalog; no third-party recordings intentionally used. Confirm that your intended use is permitted.",
+      "permitted_uses": "Intended for background audio in the owner's video projects, subject to applicable terms and rights. No guarantee of clearance for every use.",
+      "attribution": "AI-generated with OpenAI Sound; keep this provenance record.",
+      "mood": "lifestyle",
+      "tags": [
+        "warm",
+        "vlog",
+        "relaxed",
+        "speech"
+      ],
+      "genre": "Indie pop",
+      "energy": 2
+    }
+  },
+  {
+    "id": "big-moment-v1",
+    "name": "Big Moment",
+    "filename": "big-moment-v1.mp3",
+    "duration_ms": 42936,
+    "size_bytes": 687404,
+    "sha256": "1fa3d364736c5d6d422d9f624cec45ebe88b532e2e87991606c4360840255197",
+    "metadata": {
+      "origin": "bundled_generated",
+      "creator": "Fita discovery catalog — OpenAI Sound",
+      "permissions": "Original AI-generated audio prepared for the Fita starter catalog; no third-party recordings intentionally used. Confirm that your intended use is permitted.",
+      "permitted_uses": "Intended for background audio in the owner's video projects, subject to applicable terms and rights. No guarantee of clearance for every use.",
+      "attribution": "AI-generated with OpenAI Sound; keep this provenance record.",
+      "mood": "party",
+      "tags": [
+        "celebratory",
+        "birthday",
+        "montage"
+      ],
+      "genre": "Electronic pop",
+      "energy": 5
+    }
   }
 ]
