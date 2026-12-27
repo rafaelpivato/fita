@@ -315,12 +315,15 @@ The shared music library remains workspace-wide; the supplied catalog is introdu
 
 ### M6 — Music Catalog
 
-The Music library now has a **Starter catalog** and **My library**. Five
-original instrumental beds generated with OpenAI Sound are bundled as compact
+The Music library brings bundled and uploaded tracks together in one discovery
+view. Eleven original instrumental beds generated with OpenAI Sound are bundled as compact
 MP3 files, with no paid API or external network access required at runtime.
 The catalog manifest records the hash and provenance of each version. The
 audio is trimmed and faded at its ending; it is not guaranteed to be a
-seamless loop. BPM is optional and omitted where not verified.
+seamless loop. BPM is optional and omitted where not verified. Browse with mood,
+genre and energy filters; preview one track at a time. Favorites are saved in
+the current browser. Upload and provenance controls remain available without
+cluttering discovery. Imported catalog tracks are shown once, with their reusable ID.
 
 Preview a track, review its usage and attribution information, then explicitly
 confirm permission to import it. Imported versions are stored as immutable
@@ -329,7 +332,7 @@ version again returns the same music ID without duplication. Nothing is
 automatically assigned to a project. Existing music assets remain available;
 their earlier owner authorization is retained even when detailed provenance was
 not supplied. Optional provenance, permission/license, permitted uses, source
-reference, mood, tags and BPM can be supplied on new uploads. Source references
+reference, mood, genre, energy (1–5), tags and BPM can be supplied on new uploads. Source references
 are metadata only; Fita never downloads them.
 
 Use `list_music_catalog(query="", mood="")` to discover bundled tracks and
