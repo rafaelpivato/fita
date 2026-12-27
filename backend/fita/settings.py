@@ -84,9 +84,10 @@ PROCESSING = {
 if any(PROCESSING[x] % 2 for x in ("preview_width", "preview_height", "export_width", "export_height")):
     raise ValueError("Video dimensions must be even")
 
-# M1 bounds are deliberately smaller than DevStack's 256 MiB request ceiling.
-MAX_UPLOAD_BYTES = _setting("FITA_MAX_UPLOAD_BYTES", 128 * 1024 * 1024, 1024, 250 * 1024 * 1024)
-MAX_SOURCE_MS = _setting("FITA_MAX_SOURCE_MS", 600_000, 1000, 3_600_000)
+# The private DevStack web route allows 1 GiB plus multipart overhead.
+# Keep the file limit below its request-body limit; the public MCP limit is unchanged.
+MAX_UPLOAD_BYTES = _setting("FITA_MAX_UPLOAD_BYTES", 1024**3, 1024, 1024**3)
+MAX_SOURCE_MS = _setting("FITA_MAX_SOURCE_MS", 3_600_000, 1000, 3_600_000)
 MAX_COMPOSITION_MS = _setting("FITA_MAX_COMPOSITION_MS", 120_000, 1000, 120_000)
 MAX_SEGMENTS = 16
 # Always spool multipart video files to disk rather than buffering them in RAM.
@@ -97,7 +98,7 @@ FILE_UPLOAD_MAX_MEMORY_SIZE = 0
 ANALYSIS = {
     "whisper_model": os.environ.get("FITA_WHISPER_MODEL", "tiny"),
     "cpu_threads": _setting("FITA_WHISPER_THREADS", 2, 1, 8),
-    "transcription_timeout": _setting("FITA_TRANSCRIPTION_TIMEOUT", 900, 60, 3600),
+    "transcription_timeout": _setting("FITA_TRANSCRIPTION_TIMEOUT", 3600, 60, 3600),
     "silence_db": -35,
     "silence_min_ms": 300,
     "scene_threshold": 0.32,
@@ -109,5 +110,5 @@ if ANALYSIS["whisper_model"] not in ("tiny", "base", "small", "medium"):
 # M7 detector resources are independent from preview/export. Models are
 # provisioned at build/setup; no model downloads occur during inference.
 VISION_MODELS_DIR = Path(os.environ.get("FITA_VISION_MODELS_DIR", "/opt/fita/models"))
-DETECTOR_TIMEOUT = _setting("FITA_DETECTOR_TIMEOUT", 900, 30, 3600)
+DETECTOR_TIMEOUT = _setting("FITA_DETECTOR_TIMEOUT", 3600, 30, 3600)
 DETECTOR_MAX_EVENTS = 160

@@ -85,6 +85,21 @@ class MediaTests(TransactionTestCase):
         self.assertEqual(self.client.get(link, HTTP_RANGE="bytes=1-2,4-5").status_code, 416)
         self.assertEqual(self.client.head(link)["Content-Length"], str(len(self.red)))
 
+    def test_upload_fifteen_minute_original(self):
+        # Exercise real upload/probe/queue with a tiny 15-minute fixture, not a
+        # gigabyte allocation. The source must not be limited to composition length.
+        path = self.root / "long.mp4"
+        subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                        "-f", "lavfi", "-i", "color=c=black:s=16x16:r=1",
+                        "-t", "900", "-an", "-c:v", "libx264", "-threads", "1",
+                        "-pix_fmt", "yuv420p", str(path)], check=True, timeout=30)
+        response = self.upload("long.mp4", path.read_bytes())
+        self.assertEqual(response.status_code, 201, response.content)
+        asset = response.json()
+        self.assertEqual(asset["duration_ms"], 900_000)
+        self.assertEqual(asset["size_bytes"], path.stat().st_size)
+        self.assertTrue(Job.objects.filter(analysis__source_id=asset["id"], kind="source_analysis").exists())
+
     def test_version_validation_and_cross_project(self):
         first, second = self.sources()
         segment = {"source_id": first["id"], "start_ms": 0, "end_ms": 750}
