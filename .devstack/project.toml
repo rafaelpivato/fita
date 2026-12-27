@@ -7,8 +7,9 @@ name = "web"
 service = "web"
 port = 8000
 public = false
-body_limit = 268435456
-timeout = 300
+# 1 GiB file + 1 MiB for multipart request overhead.
+body_limit = 1074790400
+timeout = 3600
 
 [[https_routes]]
 name = "mcp"

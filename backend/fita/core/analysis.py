@@ -249,7 +249,7 @@ def render_analysis(job):
         if source.width > source.height and w < h:
             w, h = h, w
         duration = source.duration_ms/1000
-        timeout = max(90, min(1800, math.ceil(duration*max(2,w*h*fps/(180*320*8)))))
+        timeout = max(90, min(3600, math.ceil(duration*max(2,w*h*fps/(180*320*8)))))
         preview = staging / "preview.mp4"
         run_ffmpeg([*media.INPUT_OPTIONS, "-i", str(original), "-map", "0:V:0", "-map", "0:a:0?",
                     "-vf", f"fps={fps},scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1",

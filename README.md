@@ -110,8 +110,21 @@ From the private web workspace, create a collection and a project, then upload t
 MP4/MOV or Matroska/WebM videos. Original files are written once to UUID-based
 paths in the private data volume and SHA-256 hashed. The web download and playback
 endpoints require Django authentication and support a single HTTP byte range.
-Uploads are bounded to 128 MiB per file by default; source duration is bounded to
-10 minutes. Only the private web route accepts media file uploads.
+Uploads are bounded to 1 GiB per file by default (and maximum); source duration
+is bounded to 60 minutes. Both remain configurable downward with
+`FITA_MAX_UPLOAD_BYTES` and `FITA_MAX_SOURCE_MS`. These are media limits and also
+apply to audio-only library uploads; composition duration remains limited to
+120 seconds. Only the private web route accepts media file uploads. Its request
+body limit is 1 GiB + 1 MiB for multipart overhead and its request timeout is
+60 minutes; the public MCP route remains unchanged.
+
+For existing DevStack installations, apply the updated private web route via
+Source review/apply (or update the existing managed web route to body limit
+`1074790400` bytes and timeout `3600` seconds). A Git update/redeploy by itself
+does not change the managed route. Remove any lower environment overrides or
+update them if appropriate. Ensure sufficient free disk space for the original,
+temporary upload copies and analysis artifacts. Uploads remain single multipart
+requests; retries after interruption still restart the transfer.
 
 Use the Fita MCP to inspect the project, create a composition, and render its
 preview. For example, with the actual project and source IDs from the application:
@@ -170,7 +183,7 @@ API. A missing model/network failure is surfaced as a failed job; retry
 after access is restored. Sources without audio or with entirely silent
 audio have an explicit transcription status instead of invented text.
 `FITA_WHISPER_MODEL` (tiny/base/small/medium), `FITA_WHISPER_THREADS` (default
-2), and `FITA_TRANSCRIPTION_TIMEOUT` (default 900 seconds) are optional
+2), and `FITA_TRANSCRIPTION_TIMEOUT` (default 3600 seconds) are optional
 configuration variables. Changing the settings does not alter older analysis
 versions; use the retry tool to create a new version.
 
